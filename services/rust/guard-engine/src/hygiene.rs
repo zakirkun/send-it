@@ -85,6 +85,27 @@ impl HygieneGuard {
         }
     }
 
+    pub fn remove_suppression(&self, workspace_id: &str, email: &str) -> bool {
+        let key = format!("{}:{}", workspace_id, email.trim().to_lowercase());
+        if let Ok(mut guard) = self.suppressions.write() {
+            return guard.remove(&key);
+        }
+        false
+    }
+
+    pub fn list_suppressions(&self, workspace_id: &str) -> Vec<String> {
+        let prefix = format!("{}:", workspace_id);
+        self.suppressions
+            .read()
+            .map(|guard| {
+                guard
+                    .iter()
+                    .filter_map(|k| k.strip_prefix(&prefix).map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn check_recipient(&self, workspace_id: &str, raw_email: &str) -> RecipientHygieneResult {
         let normalized = extract_email(raw_email).to_lowercase();
         let parts: Vec<&str> = normalized.split('@').collect();

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -68,6 +69,8 @@ type GuardVerdict struct {
 type Evaluator interface {
 	Evaluate(ctx context.Context, req EvaluateRequest) (GuardVerdict, error)
 	Health(ctx context.Context) error
+	AddSuppression(ctx context.Context, workspaceID, email, reason string) error
+	RemoveSuppression(ctx context.Context, workspaceID, email string) error
 }
 
 type HTTPClient struct {
@@ -124,5 +127,43 @@ func (c *HTTPClient) Health(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("unhealthy status %d", resp.StatusCode)
 	}
+	return nil
+}
+
+func (c *HTTPClient) AddSuppression(ctx context.Context, workspaceID, email, reason string) error {
+	payload, _ := json.Marshal(map[string]string{
+		"workspace_id": workspaceID,
+		"email":        email,
+		"reason":       reason,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/internal/v1/suppressions", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("add suppression failed with status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (c *HTTPClient) RemoveSuppression(ctx context.Context, workspaceID, email string) error {
+	q := url.Values{}
+	q.Set("workspace_id", workspaceID)
+	q.Set("email", email)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+"/internal/v1/suppressions?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
 	return nil
 }

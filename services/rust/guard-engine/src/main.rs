@@ -5,9 +5,9 @@ mod phishing;
 mod spam;
 
 use crate::engine::GuardEngine;
-use crate::models::{AddSuppressionRequest, EvaluateRequest};
+use crate::models::{AddSuppressionRequest, EvaluateRequest, SuppressionQuery};
 use axum::{
-    extract::State,
+    extract::{Query, State},
     http::StatusCode,
     routing::{get, post},
     Json, Router,
@@ -42,7 +42,12 @@ async fn main() {
     let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/internal/v1/evaluate", post(evaluate_handler))
-        .route("/internal/v1/suppressions", post(add_suppression_handler))
+        .route(
+            "/internal/v1/suppressions",
+            get(list_suppressions_handler)
+                .post(add_suppression_handler)
+                .delete(remove_suppression_handler),
+        )
         .with_state(state);
 
     info!(%addr, ?rspamd_url, "Send-It Rust guard-engine listening");
@@ -84,6 +89,42 @@ async fn add_suppression_handler(
             "workspace_id": req.workspace_id,
             "email": req.email,
             "reason": req.reason
+        })),
+    )
+}
+
+async fn list_suppressions_handler(
+    State(state): State<AppState>,
+    Query(q): Query<SuppressionQuery>,
+) -> Json<serde_json::Value> {
+    let emails = state.engine.hygiene.list_suppressions(&q.workspace_id);
+    Json(json!({
+        "workspace_id": q.workspace_id,
+        "count": emails.len(),
+        "emails": emails
+    }))
+}
+
+async fn remove_suppression_handler(
+    State(state): State<AppState>,
+    Query(q): Query<SuppressionQuery>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let email = q.email.unwrap_or_default();
+    let removed = state
+        .engine
+        .hygiene
+        .remove_suppression(&q.workspace_id, &email);
+    let status = if removed {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    };
+    (
+        status,
+        Json(json!({
+            "removed": removed,
+            "workspace_id": q.workspace_id,
+            "email": email
         })),
     )
 }

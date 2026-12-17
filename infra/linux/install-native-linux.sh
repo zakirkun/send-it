@@ -55,9 +55,10 @@ if ! id -u sendit >/dev/null 2>&1; then
   useradd --system --no-create-home --shell /usr/sbin/nologin sendit
 fi
 
-mkdir -p /etc/send-it/dkim /var/log/send-it
+mkdir -p /etc/send-it/dkim /var/log/send-it /var/lib/send-it
 chown -R root:sendit /etc/send-it
-chmod 750 /etc/send-it /etc/send-it/dkim
+chown -R sendit:sendit /var/lib/send-it /var/log/send-it
+chmod 750 /etc/send-it /etc/send-it/dkim /var/lib/send-it
 
 # 2. Kernel TCP & Socket Tuning for High-Throughput SMTP
 install -m 644 "$REPO_ROOT/infra/linux/sysctl-smtp.conf" /etc/sysctl.d/99-sendit-smtp.conf

@@ -1,6 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { DomainsTab } from "@/components/DomainsTab";
+import { GuardOpsTab } from "@/components/GuardOpsTab";
+import { WebhooksKeysTab } from "@/components/WebhooksKeysTab";
 import {
   API_BASE,
   fetchHealth,
@@ -48,7 +51,10 @@ const PRESETS = {
   },
 };
 
+type TabKey = "sandbox" | "domains" | "guard_ops" | "webhooks_keys";
+
 export default function ConsolePage() {
+  const [activeTab, setActiveTab] = useState<TabKey>("sandbox");
   const [apiKey, setApiKey] = useState("sk_test_dev_sendit_001");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthErr, setHealthErr] = useState<string | null>(null);
@@ -71,6 +77,7 @@ export default function ConsolePage() {
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [logs, setLogs] = useState<MessageLogItem[]>([]);
   const [trustTier, setTrustTier] = useState("T2");
+  const [trustScore, setTrustScore] = useState<number | null>(null);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -85,8 +92,9 @@ export default function ConsolePage() {
       const logResp = await fetchLogs(apiKey);
       setLogs(logResp.items ?? []);
       setTrustTier(logResp.trust_tier ?? "T2");
+      setTrustScore(logResp.trust_score ?? null);
     } catch {
-      // Ignore until API is reachable
+      // API unreachable
     }
   }, [apiKey]);
 
@@ -155,35 +163,43 @@ export default function ConsolePage() {
     }
   }
 
+  const tabs: Array<{ id: TabKey; label: string }> = [
+    { id: "sandbox", label: "Guard & Send Sandbox" },
+    { id: "domains", label: "Domains & DKIM DNS" },
+    { id: "guard_ops", label: "Quarantine & Suppressions" },
+    { id: "webhooks_keys", label: "Webhooks & API Keys" },
+  ];
+
   return (
     <main className="mx-auto max-w-6xl px-6 py-8">
-      <header className="mb-8 flex flex-col justify-between gap-4 border-b border-zinc-800 pb-6 md:flex-row md:items-center">
+      <header className="mb-6 flex flex-col justify-between gap-4 border-b border-zinc-800 pb-6 md:flex-row md:items-center">
         <div>
           <div className="flex items-center gap-3">
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 font-mono text-sm font-bold text-emerald-400 ring-1 ring-emerald-500/30">
               SI
             </span>
             <h1 className="text-xl font-semibold tracking-tight text-zinc-100">Send-It Console</h1>
-            <span className="rounded-full bg-zinc-800 px-2.5 py-0.5 font-mono text-xs text-zinc-300">
-              Phase 0 Dev
+            <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-xs text-emerald-300">
+              Phase 1 MVP
             </span>
           </div>
           <p className="mt-1.5 text-sm text-zinc-400">
-            Trust-First Transactional &amp; Broadcast Email API with Real-Time 4-Layer Anti-Fraud Guard
+            Trust-First Transactional &amp; Broadcast Email API · Native Linux MTA · 4-Layer Anti-Fraud Guard
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono">
           <div className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2">
             <span className="text-zinc-500">API: </span>
             <span className={health ? "text-emerald-400" : "text-rose-400"}>
-              {health ? "ONLINE" : `OFFLINE (${healthErr ?? API_BASE})`}
+              {health ? `ONLINE (${health.mail_driver ?? "noop"})` : `OFFLINE (${healthErr ?? API_BASE})`}
             </span>
           </div>
           <div className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2">
-            <span className="text-zinc-500">Guard: </span>
-            <span className={health?.guard_engine === "ok" ? "text-emerald-400" : "text-amber-400"}>
-              {health?.guard_engine ?? "unknown"}
+            <span className="text-zinc-500">Trust: </span>
+            <span className="text-emerald-300">
+              {trustTier}
+              {trustScore !== null ? ` (${trustScore})` : ""}
             </span>
           </div>
           <select
@@ -191,333 +207,351 @@ export default function ConsolePage() {
             onChange={(e) => setApiKey(e.target.value)}
             className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-200 focus:border-emerald-500 focus:outline-none"
           >
-            <option value="sk_test_dev_sendit_001">Workspace T2 (Standard / KumoMTA)</option>
-            <option value="sk_live_dev_sendit_t0">Workspace T0 (Sandbox / SES Probation)</option>
+            <option value="sk_test_dev_sendit_001">Workspace T2 (Standard)</option>
+            <option value="sk_live_dev_sendit_t0">Workspace T0 (Sandbox)</option>
           </select>
         </div>
       </header>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left: Composer & Preset Triggers */}
-        <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 lg:col-span-7">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-300">
-              Payload &amp; Guard Sandbox
-            </h2>
-            <div className="flex flex-wrap gap-2">
-              {(Object.keys(PRESETS) as Array<keyof typeof PRESETS>).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => applyPreset(k)}
-                  className="rounded-md border border-zinc-700 bg-zinc-800/80 px-2.5 py-1 text-xs text-zinc-200 transition hover:border-zinc-500 hover:bg-zinc-800"
-                >
-                  {PRESETS[k].label}
-                </button>
-              ))}
-            </div>
-          </div>
+      {/* Navigation Tabs */}
+      <nav className="mb-6 flex flex-wrap gap-2 border-b border-zinc-800 pb-3">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${
+              activeTab === tab.id
+                ? "bg-zinc-100 text-zinc-950"
+                : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </nav>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block text-xs text-zinc-400">
-              Stream Type
-              <select
-                value={streamType}
-                onChange={(e) => {
-                  const v = e.target.value as "transactional" | "broadcast";
-                  setStreamType(v);
-                  setStream(v === "broadcast" ? "mkt-default" : "tx-default");
-                }}
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
-              >
-                <option value="transactional">Transactional (tx-default)</option>
-                <option value="broadcast">Broadcast / Marketing (mkt-default)</option>
-              </select>
-            </label>
-            <label className="block text-xs text-zinc-400">
-              Idempotency-Key (optional)
-              <input
-                value={idempotencyKey}
-                onChange={(e) => setIdempotencyKey(e.target.value)}
-                placeholder="otp-user-88412"
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100"
-              />
-            </label>
-            <label className="block text-xs text-zinc-400">
-              From
-              <input
-                value={from}
-                onChange={(e) => setFrom(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
-              />
-            </label>
-            <label className="block text-xs text-zinc-400">
-              To (comma-separated)
-              <input
-                value={to}
-                onChange={(e) => setTo(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
-              />
-            </label>
-          </div>
+      {activeTab === "domains" && <DomainsTab apiKey={apiKey} />}
+      {activeTab === "guard_ops" && <GuardOpsTab apiKey={apiKey} />}
+      {activeTab === "webhooks_keys" && <WebhooksKeysTab apiKey={apiKey} />}
 
-          <label className="mt-3 block text-xs text-zinc-400">
-            Subject
-            <input
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
-            />
-          </label>
-
-          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block text-xs text-zinc-400">
-              HTML Body
-              <textarea
-                rows={4}
-                value={html}
-                onChange={(e) => setHtml(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-xs text-zinc-100"
-              />
-            </label>
-            <label className="block text-xs text-zinc-400">
-              Plain-Text Body
-              <textarea
-                rows={4}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-xs text-zinc-100"
-              />
-            </label>
-          </div>
-
-          <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-zinc-300">
-            <label className="flex items-center gap-2">
-              Simulated Attachment:
-              <input
-                value={attachment}
-                onChange={(e) => setAttachment(e.target.value)}
-                placeholder="invoice.pdf or malware.apk"
-                className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 font-mono text-xs text-zinc-100"
-              />
-            </label>
-            <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={checkDns} onChange={(e) => setCheckDns(e.target.checked)} />
-              Live DNS Audit
-            </label>
-            <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={zeroRetention} onChange={(e) => setZeroRetention(e.target.checked)} />
-              Zero Body Retention (OTP)
-            </label>
-          </div>
-
-          <div className="mt-5 flex flex-wrap gap-3">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onGuardCheck}
-              className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-sm font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
-            >
-              Run Pre-Send Guard Check
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onSendEmail}
-              className="rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-white disabled:opacity-50"
-            >
-              Send via POST /v1/emails
-            </button>
-          </div>
-
-          {actionErr && (
-            <div className="mt-4 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
-              {actionErr}
-            </div>
-          )}
-        </section>
-
-        {/* Right: Guard Verdict & DNS Inspector */}
-        <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 lg:col-span-5">
-          <h2 className="mb-4 text-sm font-semibold uppercase tracking-wider text-zinc-300">
-            4-Layer Guard Verdict
-          </h2>
-
-          {!checkResult && !sendResult && (
-            <p className="rounded-lg border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
-              Pick a preset on the left and click <strong>Run Pre-Send Guard Check</strong> or{" "}
-              <strong>Send via POST /v1/emails</strong> to inspect live L1–L4 verdicts.
-            </p>
-          )}
-
-          {checkResult && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 p-4">
-                <div>
-                  <div className="text-xs text-zinc-400">Deliverability Score</div>
-                  <div className="mt-0.5 text-3xl font-bold text-zinc-100">
-                    {checkResult.deliverability_score}
-                    <span className="text-base font-normal text-zinc-500">/100</span>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <span
-                    className={`inline-block rounded-lg px-3 py-1 font-mono text-lg font-bold ${
-                      checkResult.grade === "A" || checkResult.grade === "B"
-                        ? "bg-emerald-500/20 text-emerald-300"
-                        : checkResult.grade === "C"
-                          ? "bg-amber-500/20 text-amber-300"
-                          : "bg-rose-500/20 text-rose-300"
-                    }`}
-                  >
-                    Grade {checkResult.grade}
-                  </span>
-                  <div className="mt-1 font-mono text-xs uppercase text-zinc-400">
-                    verdict: {checkResult.predicted_verdict} ({checkResult.guard.latency_ms}ms)
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 font-mono text-xs">
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-                  <div className="text-zinc-500">L3 Spam Score</div>
-                  <div className="mt-1 text-base text-zinc-100">
-                    {checkResult.guard.spam_score} / {checkResult.guard.spam_threshold}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-                  <div className="text-zinc-500">L4 AI Phish Score</div>
-                  <div className="mt-1 text-base text-zinc-100">
-                    {checkResult.guard.ai_phish_score} ({checkResult.guard.ai_threat_category})
-                  </div>
-                </div>
-              </div>
-
-              {checkResult.dns_audit && (
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs">
-                  <div className="mb-1.5 font-semibold text-zinc-300">
-                    DNS Auth Audit ({checkResult.dns_audit.domain})
-                  </div>
-                  <div className="flex flex-wrap gap-3 font-mono text-zinc-400">
-                    <span>SPF: {checkResult.dns_audit.spf}</span>
-                    <span>
-                      DMARC: {checkResult.dns_audit.dmarc} ({checkResult.dns_audit.dmarc_policy})
-                    </span>
-                    <span>MX: {checkResult.dns_audit.mx_valid ? "valid" : "none"}</span>
-                  </div>
-                </div>
-              )}
-
-              {checkResult.guard.triggered_symbols.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-zinc-400">Triggered Guard Symbols</div>
-                  {checkResult.guard.triggered_symbols.map((sym, idx) => (
-                    <div
-                      key={`${sym.name}-${idx}`}
-                      className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-xs"
+      {activeTab === "sandbox" && (
+        <>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 lg:col-span-7">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-300">
+                  Payload &amp; Guard Sandbox
+                </h2>
+                <div className="flex flex-wrap gap-2">
+                  {(Object.keys(PRESETS) as Array<keyof typeof PRESETS>).map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => applyPreset(k)}
+                      className="rounded-md border border-zinc-700 bg-zinc-800/80 px-2.5 py-1 text-xs text-zinc-200 transition hover:border-zinc-500 hover:bg-zinc-800"
                     >
-                      <div className="flex justify-between font-mono">
-                        <span className="text-amber-300">{sym.name}</span>
-                        <span className="text-zinc-500">
-                          {sym.layer} (+{sym.score})
-                        </span>
-                      </div>
-                      <p className="mt-1 text-zinc-400">{sym.fix}</p>
-                    </div>
+                      {PRESETS[k].label}
+                    </button>
                   ))}
                 </div>
-              )}
-            </div>
-          )}
-
-          {sendResult && (
-            <div className="mt-4">
-              <div className="mb-2 flex items-center justify-between text-xs font-mono">
-                <span className="text-zinc-400">POST /v1/emails Response</span>
-                <span
-                  className={
-                    sendResult.statusCode < 300 ? "text-emerald-400" : "text-rose-400"
-                  }
-                >
-                  HTTP {sendResult.statusCode}
-                </span>
               </div>
-              <pre className="max-h-72 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs text-zinc-300">
-                {JSON.stringify(sendResult.body, null, 2)}
-              </pre>
-            </div>
-          )}
-        </section>
-      </div>
 
-      {/* Bottom: Live Logs Table */}
-      <section className="mt-6 rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-300">
-            Recent Delivery &amp; Guard Audit Log (Trust Tier: {trustTier})
-          </h2>
-          <button
-            type="button"
-            onClick={refreshStatus}
-            className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
-          >
-            Refresh
-          </button>
-        </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block text-xs text-zinc-400">
+                  Stream Type
+                  <select
+                    value={streamType}
+                    onChange={(e) => {
+                      const v = e.target.value as "transactional" | "broadcast";
+                      setStreamType(v);
+                      setStream(v === "broadcast" ? "mkt-default" : "tx-default");
+                    }}
+                    className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
+                  >
+                    <option value="transactional">Transactional (tx-default)</option>
+                    <option value="broadcast">Broadcast / Marketing (mkt-default)</option>
+                  </select>
+                </label>
+                <label className="block text-xs text-zinc-400">
+                  Idempotency-Key (optional)
+                  <input
+                    value={idempotencyKey}
+                    onChange={(e) => setIdempotencyKey(e.target.value)}
+                    placeholder="otp-user-88412"
+                    className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100"
+                  />
+                </label>
+                <label className="block text-xs text-zinc-400">
+                  From
+                  <input
+                    value={from}
+                    onChange={(e) => setFrom(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
+                  />
+                </label>
+                <label className="block text-xs text-zinc-400">
+                  To (comma-separated)
+                  <input
+                    value={to}
+                    onChange={(e) => setTo(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
+                  />
+                </label>
+              </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-zinc-800 font-mono text-zinc-500">
-              <tr>
-                <th className="py-2 pr-4">Message ID</th>
-                <th className="py-2 pr-4">Stream / Backend</th>
-                <th className="py-2 pr-4">Recipient</th>
-                <th className="py-2 pr-4">Subject</th>
-                <th className="py-2 pr-4">Verdict / Status</th>
-                <th className="py-2">Scores (Spam / AI)</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-800/70">
-              {logs.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-6 text-center text-zinc-500">
-                    No messages sent yet in this session.
-                  </td>
-                </tr>
-              ) : (
-                logs.map((row) => (
-                  <tr key={row.id} className="font-mono">
-                    <td className="py-2.5 pr-4 text-zinc-400">{row.id}</td>
-                    <td className="py-2.5 pr-4 text-zinc-300">
-                      {row.stream} / <span className="text-zinc-500">{row.delivery_backend}</span>
-                    </td>
-                    <td className="py-2.5 pr-4 text-zinc-200">{row.to.join(", ")}</td>
-                    <td className="max-w-xs truncate py-2.5 pr-4 font-sans text-zinc-300">
-                      {row.subject}
-                    </td>
-                    <td className="py-2.5 pr-4">
+              <label className="mt-3 block text-xs text-zinc-400">
+                Subject
+                <input
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
+                />
+              </label>
+
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block text-xs text-zinc-400">
+                  HTML Body
+                  <textarea
+                    rows={4}
+                    value={html}
+                    onChange={(e) => setHtml(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-xs text-zinc-100"
+                  />
+                </label>
+                <label className="block text-xs text-zinc-400">
+                  Plain-Text Body
+                  <textarea
+                    rows={4}
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-xs text-zinc-100"
+                  />
+                </label>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-zinc-300">
+                <label className="flex items-center gap-2">
+                  Simulated Attachment:
+                  <input
+                    value={attachment}
+                    onChange={(e) => setAttachment(e.target.value)}
+                    placeholder="invoice.pdf or malware.apk"
+                    className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 font-mono text-xs text-zinc-100"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={checkDns} onChange={(e) => setCheckDns(e.target.checked)} />
+                  Live DNS Audit
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={zeroRetention} onChange={(e) => setZeroRetention(e.target.checked)} />
+                  Zero Body Retention (OTP)
+                </label>
+              </div>
+
+              <div className="mt-5 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onGuardCheck}
+                  className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-sm font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
+                >
+                  Run Pre-Send Guard Check
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onSendEmail}
+                  className="rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                >
+                  Send via POST /v1/emails
+                </button>
+              </div>
+
+              {actionErr && (
+                <div className="mt-4 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
+                  {actionErr}
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 lg:col-span-5">
+              <h2 className="mb-4 text-sm font-semibold uppercase tracking-wider text-zinc-300">
+                4-Layer Guard Verdict
+              </h2>
+
+              {!checkResult && !sendResult && (
+                <p className="rounded-lg border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
+                  Pick a preset and run a Pre-Send Guard Check or live send to inspect L1–L4 verdicts.
+                </p>
+              )}
+
+              {checkResult && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 p-4">
+                    <div>
+                      <div className="text-xs text-zinc-400">Deliverability Score</div>
+                      <div className="mt-0.5 text-3xl font-bold text-zinc-100">
+                        {checkResult.deliverability_score}
+                        <span className="text-base font-normal text-zinc-500">/100</span>
+                      </div>
+                    </div>
+                    <div className="text-right">
                       <span
-                        className={`rounded px-2 py-0.5 text-[11px] ${
-                          row.guard_verdict === "pass"
-                            ? "bg-emerald-500/15 text-emerald-300"
-                            : row.guard_verdict === "block"
-                              ? "bg-rose-500/15 text-rose-300"
-                              : "bg-amber-500/15 text-amber-300"
+                        className={`inline-block rounded-lg px-3 py-1 font-mono text-lg font-bold ${
+                          checkResult.grade === "A" || checkResult.grade === "B"
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : checkResult.grade === "C"
+                              ? "bg-amber-500/20 text-amber-300"
+                              : "bg-rose-500/20 text-rose-300"
                         }`}
                       >
-                        {row.guard_verdict} ({row.status})
+                        Grade {checkResult.grade}
                       </span>
-                    </td>
-                    <td className="py-2.5 text-zinc-400">
-                      {row.spam_score} / {row.ai_phish_score}
-                    </td>
-                  </tr>
-                ))
+                      <div className="mt-1 font-mono text-xs uppercase text-zinc-400">
+                        {checkResult.predicted_verdict} ({checkResult.guard.latency_ms}ms)
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 font-mono text-xs">
+                    <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+                      <div className="text-zinc-500">L3 Spam Score</div>
+                      <div className="mt-1 text-base text-zinc-100">
+                        {checkResult.guard.spam_score} / {checkResult.guard.spam_threshold}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+                      <div className="text-zinc-500">L4 AI Phish Score</div>
+                      <div className="mt-1 text-base text-zinc-100">
+                        {checkResult.guard.ai_phish_score} ({checkResult.guard.ai_threat_category})
+                      </div>
+                    </div>
+                  </div>
+
+                  {checkResult.dns_audit && (
+                    <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs">
+                      <div className="mb-1.5 font-semibold text-zinc-300">
+                        DNS Audit ({checkResult.dns_audit.domain})
+                      </div>
+                      <div className="flex flex-wrap gap-3 font-mono text-zinc-400">
+                        <span>SPF: {checkResult.dns_audit.spf}</span>
+                        <span>
+                          DMARC: {checkResult.dns_audit.dmarc} ({checkResult.dns_audit.dmarc_policy})
+                        </span>
+                        <span>MX: {checkResult.dns_audit.mx_valid ? "valid" : "none"}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {checkResult.guard.triggered_symbols.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-zinc-400">Triggered Guard Symbols</div>
+                      {checkResult.guard.triggered_symbols.map((sym, idx) => (
+                        <div
+                          key={`${sym.name}-${idx}`}
+                          className="rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-xs"
+                        >
+                          <div className="flex justify-between font-mono">
+                            <span className="text-amber-300">{sym.name}</span>
+                            <span className="text-zinc-500">
+                              {sym.layer} (+{sym.score})
+                            </span>
+                          </div>
+                          <p className="mt-1 text-zinc-400">{sym.fix}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+
+              {sendResult && (
+                <div className="mt-4">
+                  <div className="mb-2 flex items-center justify-between font-mono text-xs">
+                    <span className="text-zinc-400">POST /v1/emails Response</span>
+                    <span className={sendResult.statusCode < 300 ? "text-emerald-400" : "text-rose-400"}>
+                      HTTP {sendResult.statusCode}
+                    </span>
+                  </div>
+                  <pre className="max-h-72 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs text-zinc-300">
+                    {JSON.stringify(sendResult.body, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </section>
+          </div>
+
+          <section className="mt-6 rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-300">
+                Recent Delivery &amp; Guard Audit Log
+              </h2>
+              <button
+                type="button"
+                onClick={refreshStatus}
+                className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                Refresh
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-zinc-800 font-mono text-zinc-500">
+                  <tr>
+                    <th className="py-2 pr-4">Message ID</th>
+                    <th className="py-2 pr-4">Stream / Backend</th>
+                    <th className="py-2 pr-4">Recipient</th>
+                    <th className="py-2 pr-4">Subject</th>
+                    <th className="py-2 pr-4">Verdict / Status</th>
+                    <th className="py-2">Scores (Spam / AI)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {logs.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-zinc-500">
+                        No messages sent yet in this session.
+                      </td>
+                    </tr>
+                  ) : (
+                    logs.map((row) => (
+                      <tr key={row.id} className="font-mono">
+                        <td className="py-2.5 pr-4 text-zinc-400">{row.id}</td>
+                        <td className="py-2.5 pr-4 text-zinc-300">
+                          {row.stream} / <span className="text-zinc-500">{row.delivery_backend}</span>
+                        </td>
+                        <td className="py-2.5 pr-4 text-zinc-200">{row.to.join(", ")}</td>
+                        <td className="max-w-xs truncate py-2.5 pr-4 font-sans text-zinc-300">
+                          {row.subject}
+                        </td>
+                        <td className="py-2.5 pr-4">
+                          <span
+                            className={`rounded px-2 py-0.5 text-[11px] ${
+                              row.guard_verdict === "pass"
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : row.guard_verdict === "block"
+                                  ? "bg-rose-500/15 text-rose-300"
+                                  : "bg-amber-500/15 text-amber-300"
+                            }`}
+                          >
+                            {row.guard_verdict} ({row.status})
+                          </span>
+                        </td>
+                        <td className="py-2.5 text-zinc-400">
+                          {row.spam_score} / {row.ai_phish_score}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      )}
     </main>
   );
 }

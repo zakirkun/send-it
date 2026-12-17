@@ -5,23 +5,31 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/send-it/sendit-core/internal/auth"
 	"github.com/send-it/sendit-core/internal/dnsaudit"
+	"github.com/send-it/sendit-core/internal/domains"
 	"github.com/send-it/sendit-core/internal/guardclient"
+	"github.com/send-it/sendit-core/internal/ratelimit"
 	"github.com/send-it/sendit-core/internal/relay"
 	"github.com/send-it/sendit-core/internal/store"
+	"github.com/send-it/sendit-core/internal/webhooks"
 )
 
 type Server struct {
-	auth   *auth.Store
-	guard  guardclient.Evaluator
-	store  *store.MemoryStore
-	mailer *relay.Mailer
-	logger *slog.Logger
+	auth     *auth.Store
+	guard    guardclient.Evaluator
+	store    *store.MemoryStore
+	mailer   *relay.Mailer
+	limiter  *ratelimit.GCRALimiter
+	domains  *domains.Manager
+	webhooks *webhooks.Dispatcher
+	logger   *slog.Logger
 }
 
 type sendEmailRequest struct {
@@ -40,6 +48,10 @@ type sendEmailRequest struct {
 	} `json:"options"`
 }
 
+type batchSendRequest struct {
+	Messages []sendEmailRequest `json:"messages"`
+}
+
 type guardCheckRequest struct {
 	StreamType  string                       `json:"stream_type"`
 	From        string                       `json:"from"`
@@ -52,26 +64,104 @@ type guardCheckRequest struct {
 	CheckDNS    bool                         `json:"check_dns"`
 }
 
-func NewServer(authStore *auth.Store, guard guardclient.Evaluator, memStore *store.MemoryStore, mailer *relay.Mailer, logger *slog.Logger) *Server {
+func NewServer(
+	authStore *auth.Store,
+	guard guardclient.Evaluator,
+	memStore *store.MemoryStore,
+	mailer *relay.Mailer,
+	logger *slog.Logger,
+) *Server {
 	if mailer == nil {
 		mailer = relay.New(relay.Config{Driver: relay.DriverNoop})
 	}
 	return &Server{
-		auth:   authStore,
-		guard:  guard,
-		store:  memStore,
-		mailer: mailer,
-		logger: logger,
+		auth:     authStore,
+		guard:    guard,
+		store:    memStore,
+		mailer:   mailer,
+		limiter:  ratelimit.NewGCRALimiter(),
+		domains:  domains.NewManager(),
+		webhooks: webhooks.NewDispatcher(),
+		logger:   logger,
 	}
 }
 
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+
+	// Email & Guard APIs
 	mux.HandleFunc("POST /v1/emails", s.handleSendEmail)
+	mux.HandleFunc("POST /v1/emails/batch", s.handleBatchSend)
 	mux.HandleFunc("POST /v1/guard/check", s.handleGuardCheck)
 	mux.HandleFunc("GET /v1/logs", s.handleListLogs)
+
+	// Trust Score & Circuit Breaker APIs
+	mux.HandleFunc("GET /v1/trust", s.handleGetTrust)
+	mux.HandleFunc("POST /v1/trust/unfreeze", s.handleUnfreezeTrust)
+
+	// Quarantine APIs
+	mux.HandleFunc("GET /v1/quarantine", s.handleListQuarantine)
+	mux.HandleFunc("POST /v1/quarantine/{id}/release", s.handleReleaseQuarantine)
+	mux.HandleFunc("POST /v1/quarantine/{id}/block", s.handleBlockQuarantine)
+
+	// Suppression APIs
+	mux.HandleFunc("GET /v1/suppressions", s.handleListSuppressions)
+	mux.HandleFunc("POST /v1/suppressions", s.handleAddSuppression)
+	mux.HandleFunc("DELETE /v1/suppressions/{email}", s.handleRemoveSuppression)
+
+	// Domain & DKIM Wizard APIs
+	mux.HandleFunc("GET /v1/domains", s.handleListDomains)
+	mux.HandleFunc("POST /v1/domains", s.handleCreateDomain)
+	mux.HandleFunc("POST /v1/domains/{id}/verify", s.handleVerifyDomain)
+	mux.HandleFunc("DELETE /v1/domains/{id}", s.handleDeleteDomain)
+
+	// Signed Webhooks APIs
+	mux.HandleFunc("GET /v1/webhooks", s.handleListWebhooks)
+	mux.HandleFunc("POST /v1/webhooks", s.handleCreateWebhook)
+	mux.HandleFunc("DELETE /v1/webhooks/{id}", s.handleDeleteWebhook)
+	mux.HandleFunc("GET /v1/webhooks/deliveries", s.handleListWebhookDeliveries)
+	mux.HandleFunc("POST /v1/webhooks/deliveries/{id}/replay", s.handleReplayWebhook)
+
+	// Scoped API Key Management
+	mux.HandleFunc("GET /v1/api-keys", s.handleListAPIKeys)
+	mux.HandleFunc("POST /v1/api-keys", s.handleCreateAPIKey)
+	mux.HandleFunc("DELETE /v1/api-keys/{id}", s.handleRevokeAPIKey)
+
 	return withCORS(mux)
+}
+
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, requiredScope string) (auth.Principal, bool) {
+	principal, ok := s.auth.VerifyBearer(r.Header.Get("Authorization"))
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing Bearer API key.")
+		return auth.Principal{}, false
+	}
+	if !principal.AllowsRemoteAddr(r.RemoteAddr) {
+		writeError(w, http.StatusForbidden, "ip_not_allowed", "Request IP is not in this API key's CIDR allowlist.")
+		return auth.Principal{}, false
+	}
+	if requiredScope != "" && !principal.HasScope(requiredScope) {
+		writeError(w, http.StatusForbidden, "insufficient_scope", "API key lacks required scope: "+requiredScope)
+		return auth.Principal{}, false
+	}
+	tp := s.store.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
+	principal.TrustTier = tp.TrustTier
+	w.Header().Set("X-SendIt-Trust-Tier", principal.TrustTier)
+	return principal, true
+}
+
+func (s *Server) enforceRateLimit(w http.ResponseWriter, principal auth.Principal, cost int) bool {
+	dec := s.limiter.Allow(principal.WorkspaceID, principal.TrustTier, cost)
+	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(dec.Limit))
+	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(dec.Remaining))
+	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(dec.ResetUnix, 10))
+	if !dec.Allowed {
+		w.Header().Set("Retry-After", strconv.FormatInt(dec.RetryAfterSec, 10))
+		writeError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Workspace velocity cap reached. Honor Retry-After or upgrade Trust Tier.")
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +171,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"service":      "ingest-api",
+		"phase":        "phase-1-mvp",
 		"status":       "ok",
 		"guard_engine": guardStatus,
 		"mail_driver":  s.mailer.Driver(),
@@ -89,12 +180,19 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSendEmail(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.auth.VerifyBearer(r.Header.Get("Authorization"))
+	principal, ok := s.authenticate(w, r, "emails:send")
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing Bearer API key.")
 		return
 	}
-	w.Header().Set("X-SendIt-Trust-Tier", principal.TrustTier)
+	if !s.enforceRateLimit(w, principal, 1) {
+		return
+	}
+
+	tp := s.store.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
+	if tp.AutoFrozen {
+		writeError(w, http.StatusUnprocessableEntity, "workspace_frozen", tp.FreezeReason)
+		return
+	}
 
 	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if existing, found := s.store.LookupIdempotency(principal.WorkspaceID, idemKey); found {
@@ -116,16 +214,89 @@ func (s *Server) handleSendEmail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Fields 'from', 'to', and 'subject' are required.")
 		return
 	}
+
+	result, httpCode, err := s.processSingleEmail(r.Context(), principal, req, idemKey)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "guard_unavailable", "Send-It Guard engine is temporarily unreachable.")
+		return
+	}
+	writeJSON(w, httpCode, result)
+}
+
+func (s *Server) handleBatchSend(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "emails:send")
+	if !ok {
+		return
+	}
+	tp := s.store.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
+	if tp.AutoFrozen {
+		writeError(w, http.StatusUnprocessableEntity, "workspace_frozen", tp.FreezeReason)
+		return
+	}
+
+	var req batchSendRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 15<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed JSON batch payload.")
+		return
+	}
+	if len(req.Messages) == 0 || len(req.Messages) > 1000 {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "Batch must contain between 1 and 1000 messages.")
+		return
+	}
+	if !s.enforceRateLimit(w, principal, len(req.Messages)) {
+		return
+	}
+
+	results := make([]map[string]any, 0, len(req.Messages))
+	counts := map[string]int{"queued": 0, "quarantined": 0, "blocked": 0, "suppressed": 0, "invalid": 0}
+
+	for idx, msg := range req.Messages {
+		if strings.TrimSpace(msg.From) == "" || len(msg.To) == 0 || strings.TrimSpace(msg.Subject) == "" {
+			counts["invalid"]++
+			results = append(results, map[string]any{
+				"index":  idx,
+				"status": "invalid",
+				"error":  "from, to, and subject are required",
+			})
+			continue
+		}
+		res, code, err := s.processSingleEmail(r.Context(), principal, msg, "")
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "guard_unavailable", "Send-It Guard engine is temporarily unreachable.")
+			return
+		}
+		status := "queued"
+		if code == http.StatusUnprocessableEntity {
+			status = "blocked"
+		} else if st, ok := res["status"].(string); ok {
+			status = st
+		}
+		counts[status]++
+		results = append(results, map[string]any{
+			"index":       idx,
+			"http_status": code,
+			"status":      status,
+			"result":      res,
+		})
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"total":   len(req.Messages),
+		"summary": counts,
+		"results": results,
+	})
+}
+
+func (s *Server) processSingleEmail(ctx context.Context, principal auth.Principal, req sendEmailRequest, idemKey string) (map[string]any, int, error) {
 	if req.Stream == "" {
 		req.Stream = "tx-default"
 	}
-
 	streamType := "transactional"
 	if strings.HasPrefix(strings.ToLower(req.Stream), "mkt") || strings.Contains(strings.ToLower(req.Stream), "broadcast") {
 		streamType = "broadcast"
 	}
 
-	verdict, err := s.guard.Evaluate(r.Context(), guardclient.EvaluateRequest{
+	verdict, err := s.guard.Evaluate(ctx, guardclient.EvaluateRequest{
 		WorkspaceID: principal.WorkspaceID,
 		TrustTier:   principal.TrustTier,
 		StreamType:  streamType,
@@ -141,8 +312,7 @@ func (s *Server) handleSendEmail(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		s.logger.Error("guard evaluation error", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "guard_unavailable", "Send-It Guard engine is temporarily unreachable.")
-		return
+		return nil, http.StatusServiceUnavailable, err
 	}
 
 	msgID := store.NewMessageID()
@@ -182,58 +352,135 @@ func (s *Server) handleSendEmail(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:         now,
 	}, idemKey)
 
-	if verdict.Verdict == "block" {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
-			"error": map[string]any{
-				"code":       "guard_blocked",
-				"message":    "Message blocked by Send-It Guard before touching egress IPs.",
-				"message_id": msgID,
-				"guard":      verdict,
-			},
+	switch verdict.Verdict {
+	case "block":
+		tp, newlyFrozen := s.store.RecordGuardHardBlock(principal.WorkspaceID, principal.TrustTier, verdict.TriggerLayer)
+		s.webhooks.Emit(principal.WorkspaceID, "guard.blocked", map[string]any{
+			"message_id":    msgID,
+			"trigger_layer": verdict.TriggerLayer,
+			"spam_score":    verdict.SpamScore,
+			"ai_phish":      verdict.AIPhishScore,
+			"trust_score":   tp.TrustScore,
 		})
-		return
-	}
-
-	// Dispatch asynchronously via configured native Linux driver (kumomta | sendmail | direct_mx)
-	if verdict.Verdict == "pass" && s.mailer.Driver() != relay.DriverNoop {
-		go func() {
-			sendCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			res, sendErr := s.mailer.Send(sendCtx, relay.Message{
-				From:      req.From,
-				To:        req.To,
-				Subject:   req.Subject,
-				TextBody:  req.Text,
-				HTMLBody:  req.HTML,
-				Stream:    req.Stream,
-				TrustTier: principal.TrustTier,
-				Headers:   req.Headers,
+		if newlyFrozen {
+			s.webhooks.Emit(principal.WorkspaceID, "guard.circuit_breaker_triggered", map[string]any{
+				"workspace_id": principal.WorkspaceID,
+				"reason":       tp.FreezeReason,
+				"trust_score":  tp.TrustScore,
 			})
-			if sendErr != nil {
-				s.logger.Warn("native linux mail delivery failed", "message_id", msgID, "driver", s.mailer.Driver(), "error", sendErr)
-				return
-			}
-			s.logger.Info("native linux mail dispatched", "message_id", msgID, "driver", res.Driver, "remote", res.RemoteHost, "dkim_signed", res.DKIMSigned)
-		}()
+		}
+		return map[string]any{
+			"error": map[string]any{
+				"code":        "guard_blocked",
+				"message":     "Message blocked by Send-It Guard before touching egress IPs.",
+				"message_id":  msgID,
+				"guard":       verdict,
+				"trust_score": tp.TrustScore,
+				"auto_frozen": tp.AutoFrozen,
+			},
+		}, http.StatusUnprocessableEntity, nil
+
+	case "quarantine":
+		qItem := s.store.AddQuarantine(store.QuarantineItem{
+			MessageID:        msgID,
+			WorkspaceID:      principal.WorkspaceID,
+			Stream:           req.Stream,
+			TrustTier:        principal.TrustTier,
+			From:             req.From,
+			To:               req.To,
+			Subject:          req.Subject,
+			HTMLBody:         req.HTML,
+			TextBody:         req.Text,
+			Headers:          req.Headers,
+			TriggerLayer:     verdict.TriggerLayer,
+			SpamScore:        verdict.SpamScore,
+			AIPhishScore:     verdict.AIPhishScore,
+			AIThreatCategory: verdict.AIThreatCategory,
+		})
+		s.webhooks.Emit(principal.WorkspaceID, "guard.quarantined", map[string]any{
+			"message_id":    msgID,
+			"quarantine_id": qItem.ID,
+			"trigger_layer": verdict.TriggerLayer,
+		})
+		return map[string]any{
+			"id":            msgID,
+			"quarantine_id": qItem.ID,
+			"status":        "quarantined",
+			"stream":        req.Stream,
+			"guard":         verdict,
+			"created_at":    now.Format(time.RFC3339Nano),
+		}, http.StatusAccepted, nil
+
+	case "suppressed":
+		s.webhooks.Emit(principal.WorkspaceID, "email.suppressed", map[string]any{
+			"message_id": msgID,
+			"to":         req.To,
+		})
+		return map[string]any{
+			"id":         msgID,
+			"status":     "suppressed",
+			"stream":     req.Stream,
+			"guard":      verdict,
+			"created_at": now.Format(time.RFC3339Nano),
+		}, http.StatusAccepted, nil
 	}
 
-	writeJSON(w, http.StatusAccepted, map[string]any{
+	// Verdict == pass: dispatch asynchronously via Native Linux Mailer
+	if s.mailer.Driver() != relay.DriverNoop {
+		go s.dispatchNative(msgID, principal.WorkspaceID, req.Stream, principal.TrustTier, req.From, req.To, req.Subject, req.Text, req.HTML, req.Headers)
+	}
+	s.webhooks.Emit(principal.WorkspaceID, "email.accepted", map[string]any{
+		"message_id": msgID,
+		"stream":     req.Stream,
+		"to":         req.To,
+		"backend":    backend,
+	})
+
+	return map[string]any{
 		"id":               msgID,
 		"status":           status,
 		"stream":           req.Stream,
 		"delivery_backend": backend,
 		"guard":            verdict,
 		"created_at":       now.Format(time.RFC3339Nano),
+	}, http.StatusAccepted, nil
+}
+
+func (s *Server) dispatchNative(msgID, workspaceID, stream, trustTier, from string, to []string, subject, textBody, htmlBody string, headers map[string]string) {
+	sendCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, sendErr := s.mailer.Send(sendCtx, relay.Message{
+		From:      from,
+		To:        to,
+		Subject:   subject,
+		TextBody:  textBody,
+		HTMLBody:  htmlBody,
+		Stream:    stream,
+		TrustTier: trustTier,
+		Headers:   headers,
+	})
+	if sendErr != nil {
+		s.logger.Warn("native linux mail delivery failed", "message_id", msgID, "driver", s.mailer.Driver(), "error", sendErr)
+		s.webhooks.Emit(workspaceID, "email.deferred", map[string]any{
+			"message_id": msgID,
+			"error":      sendErr.Error(),
+		})
+		return
+	}
+	s.logger.Info("native linux mail dispatched", "message_id", msgID, "driver", res.Driver, "remote", res.RemoteHost, "dkim_signed", res.DKIMSigned)
+	s.webhooks.Emit(workspaceID, "email.sent", map[string]any{
+		"message_id":  msgID,
+		"driver":      res.Driver,
+		"remote_host": res.RemoteHost,
+		"dkim_signed": res.DKIMSigned,
 	})
 }
 
 func (s *Server) handleGuardCheck(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.auth.VerifyBearer(r.Header.Get("Authorization"))
+	principal, ok := s.authenticate(w, r, "guard:check")
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing Bearer API key.")
 		return
 	}
-
 	var req guardCheckRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 5<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed JSON request body.")
@@ -281,25 +528,324 @@ func (s *Server) handleGuardCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.auth.VerifyBearer(r.Header.Get("Authorization"))
+	principal, ok := s.authenticate(w, r, "emails:read")
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing Bearer API key.")
 		return
 	}
 	records := s.store.ListByWorkspace(principal.WorkspaceID, 50)
+	tp := s.store.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"workspace_id": principal.WorkspaceID,
-		"trust_tier":   principal.TrustTier,
+		"trust_tier":   tp.TrustTier,
+		"trust_score":  tp.TrustScore,
+		"auto_frozen":  tp.AutoFrozen,
 		"count":        len(records),
 		"items":        records,
 	})
+}
+
+// --- Trust & Circuit Breaker Handlers ---
+
+func (s *Server) handleGetTrust(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "guard:check")
+	if !ok {
+		return
+	}
+	tp := s.store.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
+	limit, burst := ratelimit.PerMinuteLimit(tp.TrustTier)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"profile":            tp,
+		"per_minute_limit":   limit,
+		"burst_capacity":     burst,
+	})
+}
+
+func (s *Server) handleUnfreezeTrust(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "guard:manage")
+	if !ok {
+		return
+	}
+	tp := s.store.UnfreezeWorkspace(principal.WorkspaceID, principal.TrustTier)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "unfrozen",
+		"profile": tp,
+	})
+}
+
+// --- Quarantine Handlers ---
+
+func (s *Server) handleListQuarantine(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "guard:check")
+	if !ok {
+		return
+	}
+	items := s.store.ListQuarantine(principal.WorkspaceID)
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(items), "items": items})
+}
+
+func (s *Server) handleReleaseQuarantine(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "guard:manage")
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	q, err := s.store.ResolveQuarantine(principal.WorkspaceID, id, "released")
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
+		return
+	}
+	if s.mailer.Driver() != relay.DriverNoop {
+		go s.dispatchNative(q.MessageID, q.WorkspaceID, q.Stream, q.TrustTier, q.From, q.To, q.Subject, q.TextBody, q.HTMLBody, q.Headers)
+	}
+	s.webhooks.Emit(principal.WorkspaceID, "guard.quarantine_released", map[string]any{
+		"quarantine_id": q.ID,
+		"message_id":    q.MessageID,
+	})
+	writeJSON(w, http.StatusOK, q)
+}
+
+func (s *Server) handleBlockQuarantine(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "guard:manage")
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	q, err := s.store.ResolveQuarantine(principal.WorkspaceID, id, "blocked")
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, q)
+}
+
+// --- Suppression Handlers ---
+
+func (s *Server) handleListSuppressions(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "guard:check")
+	if !ok {
+		return
+	}
+	items := s.store.ListSuppressions(principal.WorkspaceID)
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(items), "items": items})
+}
+
+func (s *Server) handleAddSuppression(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "guard:manage")
+	if !ok {
+		return
+	}
+	var req struct {
+		Email     string `json:"email"`
+		Reason    string `json:"reason"`
+		RFCStatus string `json:"rfc_status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.Contains(req.Email, "@") {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "Valid 'email' is required.")
+		return
+	}
+	entry := s.store.AddSuppression(principal.WorkspaceID, req.Email, req.Reason, req.RFCStatus)
+	_ = s.guard.AddSuppression(r.Context(), principal.WorkspaceID, entry.Email, entry.Reason)
+	writeJSON(w, http.StatusCreated, entry)
+}
+
+func (s *Server) handleRemoveSuppression(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "guard:manage")
+	if !ok {
+		return
+	}
+	rawEmail, _ := url.PathUnescape(r.PathValue("email"))
+	if !s.store.RemoveSuppression(principal.WorkspaceID, rawEmail) {
+		writeError(w, http.StatusNotFound, "not_found", "Suppression entry not found.")
+		return
+	}
+	_ = s.guard.RemoveSuppression(r.Context(), principal.WorkspaceID, rawEmail)
+	writeJSON(w, http.StatusOK, map[string]any{"removed": true, "email": rawEmail})
+}
+
+// --- Domain & DKIM Wizard Handlers ---
+
+func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "domains:manage")
+	if !ok {
+		return
+	}
+	list := s.domains.List(principal.WorkspaceID)
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(list), "items": list})
+}
+
+func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "domains:manage")
+	if !ok {
+		return
+	}
+	var req struct {
+		DomainName string `json:"domain_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed JSON body.")
+		return
+	}
+	dom, err := s.domains.Create(principal.WorkspaceID, req.DomainName)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "domain_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, dom)
+}
+
+func (s *Server) handleVerifyDomain(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "domains:manage")
+	if !ok {
+		return
+	}
+	dom, err := s.domains.Verify(r.Context(), principal.WorkspaceID, r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, dom)
+}
+
+func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "domains:manage")
+	if !ok {
+		return
+	}
+	if !s.domains.Delete(principal.WorkspaceID, r.PathValue("id")) {
+		writeError(w, http.StatusNotFound, "not_found", "Domain not found.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+// --- Webhook Handlers ---
+
+func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "webhooks:manage")
+	if !ok {
+		return
+	}
+	eps := s.webhooks.ListEndpoints(principal.WorkspaceID)
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(eps), "items": eps})
+}
+
+func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "webhooks:manage")
+	if !ok {
+		return
+	}
+	var req struct {
+		URL    string   `json:"url"`
+		Events []string `json:"events"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed JSON body.")
+		return
+	}
+	ep, secret, err := s.webhooks.Register(principal.WorkspaceID, req.URL, req.Events)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "webhook_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"endpoint":       ep,
+		"signing_secret": secret, // Shown ONCE — store securely!
+	})
+}
+
+func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "webhooks:manage")
+	if !ok {
+		return
+	}
+	if !s.webhooks.DeleteEndpoint(principal.WorkspaceID, r.PathValue("id")) {
+		writeError(w, http.StatusNotFound, "not_found", "Webhook endpoint not found.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handleListWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "webhooks:manage")
+	if !ok {
+		return
+	}
+	items := s.webhooks.ListDeliveries(principal.WorkspaceID, 50)
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(items), "items": items})
+}
+
+func (s *Server) handleReplayWebhook(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "webhooks:manage")
+	if !ok {
+		return
+	}
+	del, err := s.webhooks.Replay(r.Context(), principal.WorkspaceID, r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, del)
+}
+
+// --- Scoped API Key Handlers ---
+
+func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "keys:manage")
+	if !ok {
+		return
+	}
+	keys := s.auth.ListByWorkspace(principal.WorkspaceID)
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(keys), "items": keys})
+}
+
+func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "keys:manage")
+	if !ok {
+		return
+	}
+	var req struct {
+		Name        string   `json:"name"`
+		KeyType     string   `json:"key_type"` // api | smtp
+		Env         string   `json:"env"`      // live | test
+		Scopes      []string `json:"scopes"`
+		IPAllowlist []string `json:"ip_allowlist"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed JSON body.")
+		return
+	}
+	prefix := "sk_live_"
+	if req.Env == "test" {
+		prefix = "sk_test_"
+	}
+	meta, plaintext, err := s.auth.IssueKey(principal.WorkspaceID, principal.TrustTier, req.Name, req.KeyType, prefix, req.Scopes, req.IPAllowlist)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "key_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"key":       meta,
+		"plaintext": plaintext, // Shown ONCE — stored only as salted SHA-256 hash!
+	})
+}
+
+func (s *Server) handleRevokeAPIKey(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.authenticate(w, r, "keys:manage")
+	if !ok {
+		return
+	}
+	if !s.auth.RevokeKey(principal.WorkspaceID, r.PathValue("id")) {
+		writeError(w, http.StatusNotFound, "not_found", "API key not found or already revoked.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
 }
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -333,6 +879,7 @@ func main() {
 	if guardURL == "" {
 		guardURL = "http://localhost:8081"
 	}
+	dataFile := os.Getenv("SENDIT_DATA_FILE")
 
 	mailer, err := relay.NewFromEnv()
 	if err != nil {
@@ -343,7 +890,7 @@ func main() {
 	srv := NewServer(
 		auth.NewFromEnv(),
 		guardclient.NewHTTPClient(guardURL),
-		store.NewMemoryStore(500),
+		store.NewPersistentStore(1000, dataFile),
 		mailer,
 		logger,
 	)
@@ -354,7 +901,12 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	logger.Info("Send-It Go ingest-api listening", "addr", addr, "guard_url", guardURL, "mail_driver", mailer.Driver())
+	logger.Info("Send-It Go ingest-api (Phase 1 MVP) listening",
+		"addr", addr,
+		"guard_url", guardURL,
+		"mail_driver", mailer.Driver(),
+		"data_file", dataFile,
+	)
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		logger.Error("ingest-api terminated", "error", err)
 		os.Exit(1)

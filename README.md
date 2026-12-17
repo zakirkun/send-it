@@ -15,6 +15,7 @@
 | **[System Flows & Pipelines (`docs/FLOW.md`)](./docs/FLOW.md)** | 8 Mermaid diagrams (`sequenceDiagram`, `flowchart`, `stateDiagram-v2`) covering API/SMTP ingestion, 4-Layer Guard & AI Quarantine escalation, message lifecycle states, Hybrid MTA routing & 30-day automated IP warmup, bounce/FBL circuit breakers, broadcast campaigns, Trust Tier `T0–T4` progression, and IDR/USD billing flows. |
 | **[18-Month Roadmap (`docs/ROADMAP.md`)](./docs/ROADMAP.md)** | Phased execution plan (Phase 0 Foundation through Phase 4 Global Enterprise), exit gates, lean team scaling (4 -> 14), technical risk matrix, and pre-launch deliverability readiness checklist. |
 | **[Developer & API Docs (`docs/DOCS.md`)](./docs/DOCS.md)** | 5-minute quickstart, Bearer/Idempotency/Rate-Limit reference, full JSON specs for Send, Batch, Pre-Send Spam/AI Checker (`/v1/guard/check`), Deep Email Verification (`/v1/verify`), SMTP Relay (`587`/`465`/`2525`), SDK snippets (TS/Go/Python/Laravel), DNS setup, HMAC-SHA256 webhooks, and RFC 3463 bounce codes. |
+| **[OpenAPI 3.1 Specification (`docs/openapi.yaml`)](./docs/openapi.yaml)** | Machine-readable Phase 1 REST API schema covering `/v1/emails`, `/v1/emails/batch`, `/v1/guard/check`, `/v1/domains`, `/v1/quarantine`, `/v1/suppressions`, `/v1/webhooks`, `/v1/api-keys`, and `/v1/trust`. |
 
 ---
 

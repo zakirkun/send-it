@@ -130,3 +130,10 @@ pub struct AddSuppressionRequest {
     pub email: String,
     pub reason: String,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SuppressionQuery {
+    pub workspace_id: String,
+    #[serde(default)]
+    pub email: Option<String>,
+}

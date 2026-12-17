@@ -1,0 +1,224 @@
+openapi: 3.1.0
+info:
+  title: Send-It Email & Anti-Fraud Guard API
+  version: 1.0.0-phase1
+  description: >
+    Trust-first Transactional & Broadcast Email SaaS API with built-in 4-Layer Guard
+    (Velocity/Trust, Recipient Hygiene, Pre-Send Spam/DNS Checker, and AI Phishing Inspector),
+    2048-bit DKIM Domain Wizard, Quarantine Queue, and HMAC-SHA256 Signed Webhooks.
+servers:
+  - url: http://localhost:8080
+    description: Local Phase 1 Development Server
+  - url: https://api.send-it.io
+    description: Production API
+security:
+  - BearerAuth: []
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Scoped workspace API key (`sk_live_...` or `sk_test_...`)
+  schemas:
+    SendEmailRequest:
+      type: object
+      required: [from, to, subject]
+      properties:
+        stream:
+          type: string
+          default: tx-default
+        from:
+          type: string
+          example: "Acme Security <no-reply@mail.acme.co.id>"
+        to:
+          type: array
+          items: { type: string, format: email }
+        subject:
+          type: string
+        html:
+          type: string
+        text:
+          type: string
+        headers:
+          type: object
+          additionalProperties: { type: string }
+        options:
+          type: object
+          properties:
+            zero_body_retention: { type: boolean }
+            guard_mode: { type: string, enum: [strict, balanced, monitor_only] }
+
+paths:
+  /healthz:
+    get:
+      summary: Service, Guard Engine, and Native Linux Mail Driver health check
+      security: []
+      responses:
+        "200": { description: Healthy service status }
+
+  /v1/emails:
+    post:
+      summary: Send a single email through Send-It 4-Layer Guard & Native Linux Mailer
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          schema: { type: string, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SendEmailRequest" }
+      responses:
+        "200": { description: Idempotent replay of existing message }
+        "202": { description: Accepted (queued, quarantined, or suppressed) }
+        "422": { description: Blocked by Send-It Guard or workspace auto-frozen }
+        "429": { description: GCRA rate limit exceeded }
+
+  /v1/emails/batch:
+    post:
+      summary: Send up to 1,000 personalized emails in a single batch
+      responses:
+        "202": { description: Per-item batch evaluation summary and statuses }
+
+  /v1/guard/check:
+    post:
+      summary: Pre-Send Spam, Live DNS (SPF/DMARC/MX), and AI Phishing Checker (non-sending)
+      responses:
+        "200": { description: Deliverability score (0-100), grade, symbols, and DNS audit }
+
+  /v1/logs:
+    get:
+      summary: List recent workspace delivery & Guard audit logs
+      responses:
+        "200": { description: Workspace message logs and current Trust Score }
+
+  /v1/trust:
+    get:
+      summary: Retrieve workspace Trust Score, Tier (T0-T4), and GCRA velocity caps
+      responses:
+        "200": { description: Trust profile }
+
+  /v1/trust/unfreeze:
+    post:
+      summary: Unfreeze a workspace locked by the Guard Circuit Breaker
+      responses:
+        "200": { description: Workspace unfrozen }
+
+  /v1/quarantine:
+    get:
+      summary: List messages held in Quarantine Queue
+      responses:
+        "200": { description: Quarantine queue items }
+
+  /v1/quarantine/{id}/release:
+    post:
+      summary: Approve and dispatch a quarantined email via Native Linux Mailer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Released and dispatched }
+
+  /v1/quarantine/{id}/block:
+    post:
+      summary: Confirm permanent block of a quarantined email
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Confirmed blocked }
+
+  /v1/suppressions:
+    get:
+      summary: List workspace suppression entries
+      responses:
+        "200": { description: Suppressions list }
+    post:
+      summary: Add suppression entry and sync live to Rust guard-engine
+      responses:
+        "201": { description: Suppression added }
+
+  /v1/suppressions/{email}:
+    delete:
+      summary: Remove suppression entry and sync live to Rust guard-engine
+      parameters:
+        - name: email
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Suppression removed }
+
+  /v1/domains:
+    get:
+      summary: List verified and pending sending domains
+      responses:
+        "200": { description: Domains list }
+    post:
+      summary: Register sending domain and generate 2048-bit RSA DKIM (s1 & s2) DNS records
+      responses:
+        "201": { description: Domain created with 5 DNS setup records }
+
+  /v1/domains/{id}/verify:
+    post:
+      summary: Run live DNS verification (SPF, DKIM s1, DMARC, MX)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Updated domain DNS verification status }
+
+  /v1/webhooks:
+    get:
+      summary: List registered webhook endpoints
+      responses:
+        "200": { description: Webhook endpoints }
+    post:
+      summary: Register webhook endpoint and receive one-time HMAC-SHA256 signing secret
+      responses:
+        "201": { description: Endpoint created }
+
+  /v1/webhooks/deliveries:
+    get:
+      summary: List recent webhook delivery attempts and HTTP statuses
+      responses:
+        "200": { description: Delivery logs }
+
+  /v1/webhooks/deliveries/{id}/replay:
+    post:
+      summary: Manually replay a failed or past webhook delivery
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Replay attempt result }
+
+  /v1/api-keys:
+    get:
+      summary: List scoped API & SMTP keys (masked prefixes only)
+      responses:
+        "200": { description: Keys list }
+    post:
+      summary: Issue scoped API or SMTP key (plaintext returned once, stored as salted SHA-256)
+      responses:
+        "201": { description: Key issued }
+
+  /v1/api-keys/{id}:
+    delete:
+      summary: Immediately revoke an API or SMTP key
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Key revoked }

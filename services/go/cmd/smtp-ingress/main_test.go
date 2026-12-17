@@ -30,7 +30,9 @@ type stubSMTPGuard struct {
 func (s *stubSMTPGuard) Evaluate(_ context.Context, _ guardclient.EvaluateRequest) (guardclient.GuardVerdict, error) {
 	return s.verdict, nil
 }
-func (s *stubSMTPGuard) Health(_ context.Context) error { return nil }
+func (s *stubSMTPGuard) Health(_ context.Context) error                         { return nil }
+func (s *stubSMTPGuard) AddSuppression(_ context.Context, _, _, _ string) error { return nil }
+func (s *stubSMTPGuard) RemoveSuppression(_ context.Context, _, _ string) error { return nil }
 
 func makeSelfSignedTLSConfig(t *testing.T) *tls.Config {
 	t.Helper()

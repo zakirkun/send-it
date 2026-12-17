@@ -17,6 +17,7 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadOnlyPaths=/etc/send-it/dkim
+ReadWritePaths=/var/lib/send-it
 
 [Install]
 WantedBy=multi-user.target
