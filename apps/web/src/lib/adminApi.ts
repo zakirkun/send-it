@@ -141,6 +141,9 @@ export const fetchAdminOverview = (token: string) =>
   adminReq<{
     domains: Record<string, number>;
     ip_pools_count: number;
+    active_killswitches: number;
+    pending_approvals: number;
+    guard_shadow_hits: number;
     pending_quarantine: number;
     total_messages: number;
     failed_webhooks_dlq: number;
@@ -619,4 +622,255 @@ export const adminToggleWebhookEndpoint = (token: string, endpointId: string, is
   adminReq<AdminWebhookEndpoint>(`/v1/admin/webhooks/endpoints/${encodeURIComponent(endpointId)}/toggle`, token, {
     method: "POST",
     body: JSON.stringify({ is_active }),
+  });
+
+// --- Wave 2: Maker-Checker Approvals, Kill Switches, Feature Flags/Quotas & Guard Policy Studio ---
+
+export interface FourEyesApproval {
+  id: string;
+  action_type: string;
+  target_resource: string;
+  summary: string;
+  ticket_ref: string;
+  reason: string;
+  before_snapshot?: Record<string, unknown>;
+  after_payload: Record<string, unknown>;
+  maker_email: string;
+  checker_email?: string;
+  checker_note?: string;
+  status: string;
+  created_at: string;
+  expires_at: string;
+  resolved_at?: string;
+}
+
+export interface EmergencyKillSwitch {
+  key: string;
+  name: string;
+  description: string;
+  category: string;
+  active: boolean;
+  target_domains?: string[];
+  require_four_eyes: boolean;
+  reason?: string;
+  ticket_ref?: string;
+  updated_by?: string;
+  updated_at: string;
+}
+
+export interface AdminFeatureFlag {
+  key: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  global_rollout: boolean;
+  target_workspaces?: string[];
+  target_tiers?: string[];
+  target_plans?: string[];
+  prerequisite_key?: string;
+  ticket_ref: string;
+  updated_by?: string;
+  updated_at: string;
+  is_stale: boolean;
+}
+
+export interface AdminQuotaOverride {
+  workspace_id: string;
+  daily_send_cap: number;
+  burst_per_second: number;
+  max_batch_size: number;
+  ticket_ref: string;
+  reason: string;
+  created_by: string;
+  expires_at: string;
+}
+
+export interface GuardThresholds {
+  quarantine_spam_score: number;
+  block_spam_score: number;
+  quarantine_ai_phish: number;
+  block_ai_phish: number;
+  updated_by?: string;
+  updated_at: string;
+}
+
+export interface GuardPolicyRule {
+  id: string;
+  name: string;
+  match_field: string;
+  pattern: string;
+  action: string;
+  mode: string;
+  score_boost: number;
+  enabled: boolean;
+  hit_count: number;
+  shadow_hit_count: number;
+  created_by: string;
+  updated_at: string;
+}
+
+export interface GuardShadowHit {
+  id: string;
+  rule_id: string;
+  rule_name: string;
+  workspace_id: string;
+  from: string;
+  subject: string;
+  would_action: string;
+  recorded_at: string;
+}
+
+export const listApprovals = (token: string, status = "") =>
+  adminReq<{ pending_count: number; count: number; items: FourEyesApproval[] }>(
+    `/v1/admin/approvals${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    token
+  );
+
+export const createApprovalRequest = (
+  token: string,
+  payload: {
+    action_type: string;
+    target_resource: string;
+    summary: string;
+    ticket_ref: string;
+    reason: string;
+    after_payload: Record<string, unknown>;
+  }
+) =>
+  adminReq<FourEyesApproval>("/v1/admin/approvals", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const approveFourEyesRequest = (token: string, id: string, note: string) =>
+  adminReq<{ approval: FourEyesApproval; execution_result: string }>(
+    `/v1/admin/approvals/${encodeURIComponent(id)}/approve`,
+    token,
+    { method: "POST", body: JSON.stringify({ note }) }
+  );
+
+export const rejectFourEyesRequest = (token: string, id: string, note: string) =>
+  adminReq<FourEyesApproval>(`/v1/admin/approvals/${encodeURIComponent(id)}/reject`, token, {
+    method: "POST",
+    body: JSON.stringify({ note }),
+  });
+
+export const fetchKillSwitchesAndFlags = (token: string) =>
+  adminReq<{
+    active_killswitches: number;
+    killswitches: EmergencyKillSwitch[];
+    feature_flags: AdminFeatureFlag[];
+    quota_overrides: AdminQuotaOverride[];
+  }>("/v1/admin/killswitches", token);
+
+export const toggleKillSwitch = (
+  token: string,
+  key: string,
+  payload: { active: boolean; target_domains?: string[]; reason: string; ticket_ref: string }
+) =>
+  adminReq<{
+    status: string;
+    message?: string;
+    killswitch?: EmergencyKillSwitch;
+    approval?: FourEyesApproval;
+  }>(`/v1/admin/killswitches/${encodeURIComponent(key)}`, token, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+
+export const upsertFeatureFlag = (token: string, payload: Partial<AdminFeatureFlag>) =>
+  adminReq<AdminFeatureFlag>("/v1/admin/flags", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const evaluateFeatureFlag = (token: string, key: string, workspace_id: string) =>
+  adminReq<{ key: string; enabled: boolean; reason: string; trust_tier: string; plan_code: string }>(
+    `/v1/admin/flags/evaluate?key=${encodeURIComponent(key)}&workspace_id=${encodeURIComponent(workspace_id)}`,
+    token
+  );
+
+export const setQuotaOverride = (
+  token: string,
+  payload: {
+    workspace_id: string;
+    daily_send_cap: number;
+    burst_per_second: number;
+    max_batch_size: number;
+    ticket_ref: string;
+    reason: string;
+    ttl_hours: number;
+  }
+) =>
+  adminReq<AdminQuotaOverride>("/v1/admin/quotas", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const deleteQuotaOverride = (token: string, workspaceId: string) =>
+  adminReq<{ deleted: boolean }>(`/v1/admin/quotas/${encodeURIComponent(workspaceId)}`, token, {
+    method: "DELETE",
+  });
+
+export const fetchGuardStudio = (token: string, suppressionQuery = "") =>
+  adminReq<{
+    thresholds: GuardThresholds;
+    rules: GuardPolicyRule[];
+    shadow_hits: GuardShadowHit[];
+    suppressions: AdminSuppressionEntry[];
+  }>(
+    `/v1/admin/guard-studio${suppressionQuery ? `?suppression_q=${encodeURIComponent(suppressionQuery)}` : ""}`,
+    token
+  );
+
+export const updateGuardThresholds = (token: string, payload: Partial<GuardThresholds>) =>
+  adminReq<GuardThresholds>("/v1/admin/guard-studio/thresholds", token, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+
+export const createGuardRule = (
+  token: string,
+  payload: {
+    name: string;
+    match_field: string;
+    pattern: string;
+    action: string;
+    mode: string;
+    score_boost: number;
+    enabled: boolean;
+  }
+) =>
+  adminReq<GuardPolicyRule>("/v1/admin/guard-studio/rules", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const updateGuardRule = (token: string, id: string, payload: { mode?: string; enabled?: boolean }) =>
+  adminReq<GuardPolicyRule>(`/v1/admin/guard-studio/rules/${encodeURIComponent(id)}`, token, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+
+export const deleteGuardRule = (token: string, id: string) =>
+  adminReq<{ deleted: boolean }>(`/v1/admin/guard-studio/rules/${encodeURIComponent(id)}`, token, {
+    method: "DELETE",
+  });
+
+export const addGlobalSuppression = (
+  token: string,
+  payload: { workspace_id: string; email: string; reason: string; rfc_status: string }
+) =>
+  adminReq<AdminSuppressionEntry>("/v1/admin/suppressions", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const delistGlobalSuppression = (
+  token: string,
+  payload: { workspace_id: string; email: string; reason: string }
+) =>
+  adminReq<{ delisted: boolean }>("/v1/admin/suppressions", token, {
+    method: "DELETE",
+    body: JSON.stringify(payload),
   });

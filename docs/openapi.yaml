@@ -570,3 +570,48 @@ paths:
 
   /v1/admin/webhooks/endpoints/{id}/toggle:
     post: { summary: Pause or resume a failing customer webhook endpoint (admin:webhooks:replay), responses: { "200": { description: Endpoint toggled } } }
+
+  /v1/admin/approvals:
+    get: { summary: List Maker-Checker Four-Eyes approval queue with 24h TTL status (admin:approvals:read), responses: { "200": { description: Approval queue } } }
+    post: { summary: Submit a high-blast-radius mutation for second-person Four-Eyes approval (Step-Up MFA), responses: { "202": { description: Queued pending second approver } } }
+
+  /v1/admin/approvals/{id}/approve:
+    post: { summary: Approve and atomically execute queued Four-Eyes request enforcing Checker != Maker (admin:approvals:approve + Step-Up MFA), responses: { "200": { description: Approved and executed } } }
+
+  /v1/admin/approvals/{id}/reject:
+    post: { summary: Reject pending Four-Eyes approval request (admin:approvals:approve), responses: { "200": { description: Request rejected } } }
+
+  /v1/admin/killswitches:
+    get: { summary: List emergency operational kill switches, feature flags, and active per-tenant quota overrides (admin:killswitch:read), responses: { "200": { description: SRE controls } } }
+
+  /v1/admin/killswitches/{key}:
+    put: { summary: Toggle emergency kill switch (global Four-Eyes switches auto-queue 202 pending second approver; Step-Up MFA), responses: { "200": { description: Executed }, "202": { description: Queued for Four-Eyes approval } } }
+
+  /v1/admin/flags:
+    post: { summary: Create or update feature flag with prerequisite validation & ticket governance (admin:killswitch:execute + Step-Up MFA), responses: { "200": { description: Flag saved } } }
+
+  /v1/admin/flags/evaluate:
+    get: { summary: Evaluate feature flag targeting for a workspace/tier/plan cohort, responses: { "200": { description: Evaluation result } } }
+
+  /v1/admin/quotas:
+    post: { summary: Set time-boxed per-tenant daily send cap and burst override (Step-Up MFA), responses: { "200": { description: Quota override saved } } }
+
+  /v1/admin/quotas/{workspace_id}:
+    delete: { summary: Remove temporary quota override and revert workspace to plan default (Step-Up MFA), responses: { "200": { description: Override deleted } } }
+
+  /v1/admin/guard-studio:
+    get: { summary: Inspect live Send-It Guard thresholds, custom regex rules, shadow dry-run hit stream, and global suppressions, responses: { "200": { description: Guard studio overview } } }
+
+  /v1/admin/guard-studio/thresholds:
+    put: { summary: Live-update global Guard spam & AI phishing score thresholds (admin:guard_rules:manage + Step-Up MFA), responses: { "200": { description: Thresholds saved } } }
+
+  /v1/admin/guard-studio/rules:
+    post: { summary: Deploy custom Go RE2 Guard policy rule in safe shadow dry-run or live enforce mode (Step-Up MFA), responses: { "201": { description: Rule created } } }
+
+  /v1/admin/guard-studio/rules/{id}:
+    put: { summary: Flip custom Guard rule between shadow and enforce mode or toggle enabled (Step-Up MFA), responses: { "200": { description: Rule updated } } }
+    delete: { summary: Delete custom Guard policy rule (Step-Up MFA), responses: { "200": { description: Rule deleted } } }
+
+  /v1/admin/suppressions:
+    post: { summary: Add global or workspace suppression entry including hard_bounce, spam_complaint, or spam_trap, responses: { "201": { description: Suppression added } } }
+    delete: { summary: Audited delist of non-trap suppression entry (returns 403 spam_trap_protected for verified spam traps; Step-Up MFA), responses: { "200": { description: Delisted }, "403": { description: Verified spam trap protected } } }

@@ -44,12 +44,12 @@ func TestAdminPanelDynamicRBACMenusSecurityAndJITImpersonation(t *testing.T) {
 	})
 	h := srv.Routes()
 
-	// 1. Compare Server-Driven Navigation between Super Admin (11 menus) vs Read-Only Support (6 menus)
+	// 1. Compare Server-Driven Navigation between Super Admin (14 menus) vs Read-Only Support (6 menus)
 	superToken, superMenuCount := loginAdminHelper(t, h, "superadmin@send-it.io", "SendItAdmin#2026")
 	supportToken, supportMenuCount := loginAdminHelper(t, h, "support@send-it.io", "SendItSupport#2026")
 
-	if superMenuCount != 11 || supportMenuCount != 6 {
-		t.Fatalf("expected dynamic SDUI menu counts super=11 support=6, got super=%d support=%d", superMenuCount, supportMenuCount)
+	if superMenuCount != 14 || supportMenuCount != 6 {
+		t.Fatalf("expected dynamic SDUI menu counts super=14 support=6, got super=%d support=%d", superMenuCount, supportMenuCount)
 	}
 
 	// 2. Support admin MUST get 403 rbac_permission_denied when attempting RBAC mutation

@@ -50,6 +50,9 @@ func (s *Server) registerAdminPanelRoutes(mux *http.ServeMux) {
 
 	// Wave 1 Operational Panels (Abuse Desk, MTA Fleet, Billing/e-Faktur, Tenant 360°, Message Trace & Webhook DLQ)
 	s.registerAdminWave1Routes(mux)
+
+	// Wave 2 Safety Guardrails (Maker-Checker Four-Eyes Approvals, Kill Switches, Feature Flags/Quotas, Guard Policy Studio)
+	s.registerAdminWave2Routes(mux)
 }
 
 // authenticateAdmin enforces signed revocable session, global admin IP allowlist,
@@ -97,11 +100,14 @@ func (s *Server) liveAdminBadges() map[string]int {
 	}
 	failedWebhooks := len(s.webhooks.ListAllDeliveries("failed", "", 200))
 	return map[string]int{
-		"domains":  domStats.PendingAdminReview,
-		"abuse":    pendingQuarantine,
-		"mta":      degradedIPs,
-		"trace":    failedWebhooks,
-		"security": activeSess,
+		"domains":      domStats.PendingAdminReview,
+		"abuse":        pendingQuarantine,
+		"guard_studio": s.opsGuard.TotalShadowHits(),
+		"mta":          degradedIPs,
+		"killswitches": s.opsGuard.ActiveKillSwitchCount(),
+		"approvals":    s.opsGuard.PendingApprovalCount(),
+		"trace":        failedWebhooks,
+		"security":     activeSess,
 	}
 }
 
@@ -207,6 +213,9 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"domains":             domStats,
 		"ip_pools_count":      len(s.ipPools.ListAll()),
+		"active_killswitches": s.opsGuard.ActiveKillSwitchCount(),
+		"pending_approvals":   s.opsGuard.PendingApprovalCount(),
+		"guard_shadow_hits":   s.opsGuard.TotalShadowHits(),
 		"pending_quarantine":  len(s.store.ListAllQuarantine("pending_review")),
 		"total_messages":      s.store.TotalRecordCount(),
 		"failed_webhooks_dlq": len(s.webhooks.ListAllDeliveries("failed", "", 200)),

@@ -4,7 +4,10 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AdminDomainsTab } from "@/components/AdminDomainsTab";
 import { AbuseDeskPanel } from "@/components/admin/AbuseDeskPanel";
+import { ApprovalsPanel } from "@/components/admin/ApprovalsPanel";
 import { BillingOpsPanel } from "@/components/admin/BillingOpsPanel";
+import { GuardStudioPanel } from "@/components/admin/GuardStudioPanel";
+import { KillSwitchFlagsPanel } from "@/components/admin/KillSwitchFlagsPanel";
 import { MenuBuilderPanel } from "@/components/admin/MenuBuilderPanel";
 import { MtaFleetPanel } from "@/components/admin/MtaFleetPanel";
 import { RbacManagerPanel } from "@/components/admin/RbacManagerPanel";
@@ -332,6 +335,18 @@ export default function InternalAdminPage() {
                   <div className="mt-1 text-2xl font-bold text-emerald-300">{String(overview.active_sessions)}</div>
                 </div>
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-zinc-500">Pending Four-Eyes Approvals</div>
+                  <div className="mt-1 text-2xl font-bold text-amber-300">{String(overview.pending_approvals ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-zinc-500">Active Kill Switches</div>
+                  <div className="mt-1 text-2xl font-bold text-rose-400">{String(overview.active_killswitches ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-zinc-500">Guard Shadow Hits</div>
+                  <div className="mt-1 text-2xl font-bold text-sky-300">{String(overview.guard_shadow_hits ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
                   <div className="text-zinc-500">Active Mail Driver</div>
                   <div className="mt-1 text-lg font-bold text-emerald-400">{String(overview.mail_driver)}</div>
                 </div>
@@ -362,6 +377,13 @@ export default function InternalAdminPage() {
             onStepUpRequired={() => setShowStepUpModal(true)}
           />
         )}
+        {activeKey === "guard_studio" && (
+          <GuardStudioPanel
+            token={token}
+            onNavRefresh={() => void syncNavigation(token)}
+            onStepUpRequired={() => setShowStepUpModal(true)}
+          />
+        )}
         {activeKey === "mta" && (
           <MtaFleetPanel
             token={token}
@@ -369,8 +391,23 @@ export default function InternalAdminPage() {
             onStepUpRequired={() => setShowStepUpModal(true)}
           />
         )}
+        {activeKey === "killswitches" && (
+          <KillSwitchFlagsPanel
+            token={token}
+            onNavRefresh={() => void syncNavigation(token)}
+            onStepUpRequired={() => setShowStepUpModal(true)}
+          />
+        )}
         {activeKey === "billing" && (
           <BillingOpsPanel token={token} onStepUpRequired={() => setShowStepUpModal(true)} />
+        )}
+        {activeKey === "approvals" && (
+          <ApprovalsPanel
+            token={token}
+            currentAdminEmail={user.email}
+            onNavRefresh={() => void syncNavigation(token)}
+            onStepUpRequired={() => setShowStepUpModal(true)}
+          />
         )}
         {activeKey === "rbac" && (
           <RbacManagerPanel
@@ -409,7 +446,7 @@ export default function InternalAdminPage() {
           <SecurityCenterPanel token={token} mode="audit" onStepUpRequired={() => setShowStepUpModal(true)} />
         )}
 
-        {!["overview", "domains", "abuse", "mta", "billing", "rbac", "menus", "security", "tenants", "trace", "audit"].includes(activeKey) && (
+        {!["overview", "domains", "abuse", "guard_studio", "mta", "killswitches", "billing", "approvals", "rbac", "menus", "security", "tenants", "trace", "audit"].includes(activeKey) && (
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6 text-xs text-zinc-300">
             <h2 className="text-base font-semibold text-zinc-100">
               Dynamic Module: {navigation.find((m) => m.key === activeKey)?.label ?? activeKey}

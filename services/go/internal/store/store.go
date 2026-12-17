@@ -380,6 +380,18 @@ func (s *MemoryStore) RemoveSuppression(workspaceID, email string) bool {
 	return true
 }
 
+func (s *MemoryStore) GetSuppression(workspaceID, email string) (SuppressionEntry, bool) {
+	norm := strings.ToLower(strings.TrimSpace(email))
+	key := workspaceID + ":" + norm
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	e, ok := s.suppressions[key]
+	if !ok {
+		return SuppressionEntry{}, false
+	}
+	return *e, true
+}
+
 func (s *MemoryStore) ListSuppressions(workspaceID string) []SuppressionEntry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

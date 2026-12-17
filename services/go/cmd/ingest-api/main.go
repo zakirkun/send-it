@@ -24,6 +24,7 @@ import (
 	"github.com/send-it/sendit-core/internal/guardclient"
 	"github.com/send-it/sendit-core/internal/inbound"
 	"github.com/send-it/sendit-core/internal/ippools"
+	"github.com/send-it/sendit-core/internal/opsguard"
 	"github.com/send-it/sendit-core/internal/ratelimit"
 	"github.com/send-it/sendit-core/internal/rbac"
 	"github.com/send-it/sendit-core/internal/relay"
@@ -55,6 +56,7 @@ type Server struct {
 	enterprise       *enterprise.Manager
 	rbac             *rbac.Engine
 	adminSec         *adminsec.Manager
+	opsGuard         *opsguard.Manager
 	aiAdjudicatorURL string
 	publicBaseURL    string
 	logger           *slog.Logger
@@ -127,6 +129,7 @@ func NewServer(
 		enterprise:       enterprise.NewManager(),
 		rbac:             rbac.NewEngine(),
 		adminSec:         adminsec.NewManager(),
+		opsGuard:         opsguard.NewManager(),
 		aiAdjudicatorURL: strings.TrimRight(os.Getenv("AI_ADJUDICATOR_URL"), "/"),
 		publicBaseURL:    publicBase,
 		logger:           logger,
@@ -375,6 +378,18 @@ func (s *Server) processSingleEmail(ctx context.Context, principal auth.Principa
 		streamType = "broadcast"
 	}
 
+	// Wave 2 SRE Emergency Kill Switch Gate (sub-second live traffic brake & global SES failover)
+	ksBlocked, ksKey, ksReason, forceSESFailover := s.opsGuard.CheckSendAllowed(streamType, req.To)
+	if ksBlocked {
+		return map[string]any{
+			"error": map[string]any{
+				"code":       "killswitch_active",
+				"killswitch": ksKey,
+				"message":    "Outbound send deferred by active SRE Kill Switch (" + ksKey + "): " + ksReason,
+			},
+		}, http.StatusServiceUnavailable, nil
+	}
+
 	verdict, err := s.guard.Evaluate(ctx, guardclient.EvaluateRequest{
 		WorkspaceID: principal.WorkspaceID,
 		TrustTier:   principal.TrustTier,
@@ -394,12 +409,29 @@ func (s *Server) processSingleEmail(ctx context.Context, principal auth.Principa
 		return nil, http.StatusServiceUnavailable, err
 	}
 
+	// Wave 2 Guard Policy Studio: live shadow (dry-run) logging & enforced custom policy rules
+	ruleEval := s.opsGuard.EvaluateCustomRules(principal.WorkspaceID, req.From, req.Subject, req.Text, req.HTML)
+	if ruleEval.MatchedEnforce {
+		verdict.SpamScore += ruleEval.ScoreBoost
+		if ruleEval.Action == "block" {
+			verdict.Verdict = "block"
+			verdict.Grade = "F"
+			verdict.TriggerLayer = "L3_policy_studio:" + ruleEval.RuleName
+		} else if verdict.Verdict == "pass" {
+			verdict.Verdict = "quarantine"
+			verdict.Grade = "D"
+			verdict.TriggerLayer = "L3_policy_studio:" + ruleEval.RuleName
+		}
+	}
+
 	msgID := store.NewMessageID()
 	backend := s.mailer.Driver()
 	if backend == relay.DriverNoop {
 		backend = "kumomta"
 	}
-	if (principal.TrustTier == "T0" || principal.TrustTier == "T1") && backend == relay.DriverKumoMTA {
+	if forceSESFailover {
+		backend = "aws_ses_failover"
+	} else if (principal.TrustTier == "T0" || principal.TrustTier == "T1") && backend == relay.DriverKumoMTA {
 		backend = "kumomta->aws_ses"
 	}
 

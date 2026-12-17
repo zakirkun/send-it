@@ -284,11 +284,11 @@ Building directly onto the 20 existing permissions in [`services/go/internal/rba
 3. **[Done] Revenue, Subscriptions & Indonesia Coretax e-Faktur Admin Panel** (`BillingOpsPanel.tsx`, `/v1/admin/billing/*`: dual-currency IDR/USD MRR, plan/status override with `chargeback_frozen` automatic sending lock, PMK 131/2024 Kode 04 Coretax e-Faktur CSV generator).
 4. **[Done] Tenant 360° & Global Message Trace / Webhook DLQ Debugger** (`TenantTracePanel.tsx`, `/v1/admin/tenants`, `/v1/admin/trace/messages`, `/v1/admin/webhooks/*`: omnibox workspace search, Trust Tier `T0–T4` editor, JIT impersonation, cross-tenant message trace, failed webhook DLQ replay & endpoint pause/resume).
 
-### Wave 2 — Enterprise Safety Guardrails & Policy Control
+### Wave 2 — Enterprise Safety Guardrails & Policy Control (**Implemented**)
 *Eliminates single-admin blast radius and unlocks real-time operations without redeployments.*
-5. **Maker-Checker (Four-Eyes Approval Queue)** (`POST /v1/admin/approvals/*`, strict `checker != maker`, 24h TTL, diff viewer).
-6. **Emergency Kill Switches & Feature Flags / Quota Overrides** (instant broadcast pause, global SES failover, ticket-linked per-tenant quota boosts).
-7. **Send-It Guard Policy Studio & Global Suppression Manager** (live Rust/Go guard threshold & regex tuning with dry-run shadow mode + audited global suppression lookup/delist).
+5. **[Done] Maker-Checker (Four-Eyes Approval Queue)** (`internal/opsguard`, `ApprovalsPanel.tsx`, `/v1/admin/approvals/*`: strict `checker != maker` enforcing `403 self_approval_forbidden`, 24h auto-expiry TTL, before/after diff viewer, Step-Up MFA atomic execution).
+6. **[Done] Emergency Kill Switches & Feature Flags / Quota Overrides** (`KillSwitchFlagsPanel.tsx`, `/v1/admin/killswitches/*`, `/v1/admin/flags*`, `/v1/admin/quotas*`: live broadcast pause, global AWS SES failover via Four-Eyes, target MX pause, prerequisite-validated feature flags with stale `>90d` alerts, time-boxed per-tenant quota overrides).
+7. **[Done] Send-It Guard Policy Studio & Global Suppression Manager** (`GuardStudioPanel.tsx`, `/v1/admin/guard-studio/*`, `/v1/admin/suppressions`: live Guard thresholds & Go RE2 rules evaluated in `processSingleEmail` with safe `shadow` dry-run hit stream before flipping to `enforce`, plus audited global suppression delist permanently protecting `spam_trap` entries).
 
 ### Wave 3 — Tier-1 Scale, External Telemetry & Regional Compliance
 *Brings Send-It to full SendGrid/Postmark parity plus Indonesia/SEA regulatory leadership.*
