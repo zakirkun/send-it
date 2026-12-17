@@ -510,3 +510,63 @@ paths:
 
   /v1/admin/audit-logs/verify:
     get: { summary: Verify SHA-256 cryptographic integrity of platform internal admin audit chain, responses: { "200": { description: Verification proof } } }
+
+  /v1/admin/abuse/quarantine:
+    get: { summary: Cross-tenant Abuse Desk overview (global quarantine queue, workspace trust circuit breakers, suppressions), responses: { "200": { description: Abuse overview } } }
+
+  /v1/admin/abuse/quarantine/{id}/adjudicate:
+    post: { summary: Run bilingual EN+ID AI/LLM quarantine adjudication on any tenant item (admin:guard:adjudicate), responses: { "200": { description: AI adjudication verdict } } }
+
+  /v1/admin/abuse/quarantine/{id}/release:
+    post: { summary: Release quarantined message to Native Linux MTA delivery (admin:guard:adjudicate), responses: { "200": { description: Message released } } }
+
+  /v1/admin/abuse/quarantine/{id}/block:
+    post: { summary: Permanently confirm block on quarantined message (admin:guard:adjudicate), responses: { "200": { description: Message blocked } } }
+
+  /v1/admin/abuse/workspaces/{workspace_id}/freeze:
+    post: { summary: Emergency freeze workspace sending circuit breaker (admin:guard:unfreeze + Step-Up MFA), responses: { "200": { description: Workspace frozen } } }
+
+  /v1/admin/abuse/workspaces/{workspace_id}/unfreeze:
+    post: { summary: Unfreeze workspace sending circuit breaker after root-cause triage (admin:guard:unfreeze + Step-Up MFA), responses: { "200": { description: Workspace unfrozen } } }
+
+  /v1/admin/mta/overview:
+    get: { summary: Native Linux MTA fleet overview (IP pools, 30-day warmup, KumoMTA Lua policy, DMARC & reputation), responses: { "200": { description: MTA overview } } }
+
+  /v1/admin/mta/ips:
+    post: { summary: Provision dedicated IPv4 address with 30-day KumoMTA warmup (admin:mta:manage + Step-Up MFA), responses: { "201": { description: Dedicated IP provisioned } } }
+
+  /v1/admin/mta/ips/{ip}/advance-warmup:
+    post: { summary: Advance IPv4 30-day warmup schedule by one day (admin:mta:manage), responses: { "200": { description: Warmup advanced } } }
+
+  /v1/admin/mta/ips/{ip}/status:
+    post: { summary: Set IP status (warm, warming, draining -> AWS SES, blacklisted) (admin:mta:manage + Step-Up MFA), responses: { "200": { description: IP status updated } } }
+
+  /v1/admin/mta/rbl/check:
+    post: { summary: Run concurrent DNSBL/RBL scan with optional auto-drain to AWS SES if listed, responses: { "200": { description: RBL check report } } }
+
+  /v1/admin/billing/overview:
+    get: { summary: Platform IDR/USD MRR, effective 11% PPN totals, workspace subscriptions, and usage meters, responses: { "200": { description: Billing overview } } }
+
+  /v1/admin/billing/workspaces/{workspace_id}/subscription:
+    put: { summary: Override workspace plan, currency, gateway, or status including chargeback_frozen auto-freeze (Step-Up MFA), responses: { "200": { description: Subscription updated } } }
+
+  /v1/admin/billing/efaktur:
+    post: { summary: Generate Indonesia Coretax e-Faktur PMK 131/2024 export for any workspace (admin:billing:manage + Step-Up MFA), responses: { "200": { description: e-Faktur generated } } }
+
+  /v1/admin/tenants:
+    get: { summary: Tenant 360 directory with Trust Tier, billing standing, domain count, quarantine & deliverability metrics, responses: { "200": { description: Tenant 360 list } } }
+
+  /v1/admin/tenants/{workspace_id}/trust:
+    put: { summary: Adjust workspace Trust Tier (T0-T4) or freeze state (admin:tenants:write + Step-Up MFA), responses: { "200": { description: Trust profile updated } } }
+
+  /v1/admin/trace/messages:
+    get: { summary: Global cross-tenant Message Trace search by Message-ID, sender, recipient, subject, or status (admin:trace:read), responses: { "200": { description: Traced messages } } }
+
+  /v1/admin/webhooks/dlq:
+    get: { summary: Global customer webhook endpoints and Dead-Letter Queue (DLQ) deliveries (admin:trace:read), responses: { "200": { description: Webhook DLQ } } }
+
+  /v1/admin/webhooks/deliveries/{id}/replay:
+    post: { summary: Synchronously replay a failed customer webhook delivery (admin:webhooks:replay), responses: { "200": { description: Delivery replayed } } }
+
+  /v1/admin/webhooks/endpoints/{id}/toggle:
+    post: { summary: Pause or resume a failing customer webhook endpoint (admin:webhooks:replay), responses: { "200": { description: Endpoint toggled } } }

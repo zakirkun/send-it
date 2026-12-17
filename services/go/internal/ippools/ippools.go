@@ -159,6 +159,38 @@ func (m *Manager) List(workspaceID string) []IPAddress {
 	return out
 }
 
+// ListAll returns every shared and dedicated IPv4 address across the entire platform (Admin MTA Ops).
+func (m *Manager) ListAll() []IPAddress {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]IPAddress, 0, len(m.ips))
+	for _, rec := range m.ips {
+		out = append(out, *rec)
+	}
+	return out
+}
+
+// AdvanceWarmupDayAdmin advances a dedicated IP's 30-day warmup schedule without tenant scoping.
+func (m *Manager) AdvanceWarmupDayAdmin(ipAddr string) (IPAddress, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.ips[strings.TrimSpace(ipAddr)]
+	if !ok {
+		return IPAddress{}, errors.New("IP address not found")
+	}
+	if rec.Warmup == nil {
+		return *rec, nil
+	}
+	nextDay := rec.Warmup.CurrentDay + 1
+	rec.Warmup = buildWarmupDay(nextDay, rec.Warmup.AutoOverflowEnabled)
+	if nextDay >= len(WarmupDailyCaps) {
+		rec.Status = "warm"
+		rec.Warmup.Status = "completed"
+	}
+	rec.UpdatedAt = time.Now().UTC()
+	return *rec, nil
+}
+
 // AllocateForSend enforces 30-day warmup per-ISP caps and automatically overflows to shared/SES pool.
 func (m *Manager) AllocateForSend(ipAddr, recipientISP string) (AllocationDecision, error) {
 	isp := normalizeISP(recipientISP)

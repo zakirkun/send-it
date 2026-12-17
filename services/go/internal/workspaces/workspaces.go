@@ -82,3 +82,13 @@ func (m *Manager) Get(parentID, subID string) (Workspace, bool) {
 	}
 	return *ws, true
 }
+
+func (m *Manager) ListAll() []Workspace {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Workspace, 0, len(m.workspaces))
+	for _, ws := range m.workspaces {
+		out = append(out, *ws)
+	}
+	return out
+}

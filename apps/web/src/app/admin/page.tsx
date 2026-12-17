@@ -3,9 +3,13 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AdminDomainsTab } from "@/components/AdminDomainsTab";
+import { AbuseDeskPanel } from "@/components/admin/AbuseDeskPanel";
+import { BillingOpsPanel } from "@/components/admin/BillingOpsPanel";
 import { MenuBuilderPanel } from "@/components/admin/MenuBuilderPanel";
+import { MtaFleetPanel } from "@/components/admin/MtaFleetPanel";
 import { RbacManagerPanel } from "@/components/admin/RbacManagerPanel";
 import { SecurityCenterPanel } from "@/components/admin/SecurityCenterPanel";
+import { TenantTracePanel } from "@/components/admin/TenantTracePanel";
 import {
   adminLogin,
   adminLogout,
@@ -298,12 +302,30 @@ export default function InternalAdminPage() {
             {overview ? (
               <div className="grid grid-cols-2 gap-3 font-mono text-xs sm:grid-cols-4">
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
-                  <div className="text-zinc-500">Dynamic Roles</div>
-                  <div className="mt-1 text-2xl font-bold text-zinc-100">{String(overview.roles_count)}</div>
+                  <div className="text-zinc-500">Tracked Tenants</div>
+                  <div className="mt-1 text-2xl font-bold text-zinc-100">{String(overview.tenants_count ?? 0)}</div>
                 </div>
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
-                  <div className="text-zinc-500">Dynamic Menus</div>
-                  <div className="mt-1 text-2xl font-bold text-zinc-100">{String(overview.menus_count)}</div>
+                  <div className="text-zinc-500">Pending Quarantine</div>
+                  <div className="mt-1 text-2xl font-bold text-amber-300">{String(overview.pending_quarantine ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-zinc-500">Failed Webhooks (DLQ)</div>
+                  <div className="mt-1 text-2xl font-bold text-rose-300">{String(overview.failed_webhooks_dlq ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-zinc-500">MTA Egress IPs</div>
+                  <div className="mt-1 text-2xl font-bold text-sky-300">{String(overview.ip_pools_count ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-zinc-500">Messages Traced</div>
+                  <div className="mt-1 text-2xl font-bold text-zinc-100">{String(overview.total_messages ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-zinc-500">Dynamic Roles / Menus</div>
+                  <div className="mt-1 text-2xl font-bold text-zinc-100">
+                    {String(overview.roles_count)} / {String(overview.menus_count)}
+                  </div>
                 </div>
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
                   <div className="text-zinc-500">Active Admin Sessions</div>
@@ -333,6 +355,23 @@ export default function InternalAdminPage() {
         )}
 
         {activeKey === "domains" && <AdminDomainsTab apiKey={token} />}
+        {activeKey === "abuse" && (
+          <AbuseDeskPanel
+            token={token}
+            onNavRefresh={() => void syncNavigation(token)}
+            onStepUpRequired={() => setShowStepUpModal(true)}
+          />
+        )}
+        {activeKey === "mta" && (
+          <MtaFleetPanel
+            token={token}
+            onNavRefresh={() => void syncNavigation(token)}
+            onStepUpRequired={() => setShowStepUpModal(true)}
+          />
+        )}
+        {activeKey === "billing" && (
+          <BillingOpsPanel token={token} onStepUpRequired={() => setShowStepUpModal(true)} />
+        )}
         {activeKey === "rbac" && (
           <RbacManagerPanel
             token={token}
@@ -351,13 +390,26 @@ export default function InternalAdminPage() {
           <SecurityCenterPanel token={token} mode="security" onStepUpRequired={() => setShowStepUpModal(true)} />
         )}
         {activeKey === "tenants" && (
-          <SecurityCenterPanel token={token} mode="tenants" onStepUpRequired={() => setShowStepUpModal(true)} />
+          <TenantTracePanel
+            token={token}
+            mode="tenants"
+            onNavRefresh={() => void syncNavigation(token)}
+            onStepUpRequired={() => setShowStepUpModal(true)}
+          />
+        )}
+        {activeKey === "trace" && (
+          <TenantTracePanel
+            token={token}
+            mode="trace"
+            onNavRefresh={() => void syncNavigation(token)}
+            onStepUpRequired={() => setShowStepUpModal(true)}
+          />
         )}
         {activeKey === "audit" && (
           <SecurityCenterPanel token={token} mode="audit" onStepUpRequired={() => setShowStepUpModal(true)} />
         )}
 
-        {!["overview", "domains", "rbac", "menus", "security", "tenants", "audit"].includes(activeKey) && (
+        {!["overview", "domains", "abuse", "mta", "billing", "rbac", "menus", "security", "tenants", "trace", "audit"].includes(activeKey) && (
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6 text-xs text-zinc-300">
             <h2 className="text-base font-semibold text-zinc-100">
               Dynamic Module: {navigation.find((m) => m.key === activeKey)?.label ?? activeKey}

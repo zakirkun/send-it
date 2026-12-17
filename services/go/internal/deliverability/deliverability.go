@@ -332,6 +332,44 @@ func (w *Watchdog) GetReputation(workspaceID string) ReputationSnapshot {
 	return ReputationSnapshot{WorkspaceID: workspaceID, GoogleCompliant: true}
 }
 
+func (w *Watchdog) ListAllReputations() []ReputationSnapshot {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	out := make([]ReputationSnapshot, 0, len(w.reputation))
+	for _, snap := range w.reputation {
+		out = append(out, *snap)
+	}
+	return out
+}
+
+func (w *Watchdog) ListAllDMARCReports() []DMARCReportSummary {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	out := make([]DMARCReportSummary, 0)
+	for _, list := range w.dmarcReports {
+		out = append(out, list...)
+	}
+	return out
+}
+
+func (w *Watchdog) ListAllFeedback(limit int) []FeedbackEvent {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	out := make([]FeedbackEvent, 0, limit)
+	for _, list := range w.feedbackLog {
+		for _, ev := range list {
+			out = append(out, ev)
+			if len(out) >= limit {
+				return out
+			}
+		}
+	}
+	return out
+}
+
 func max1(n int) int {
 	if n < 1 {
 		return 1

@@ -47,6 +47,9 @@ func (s *Server) registerAdminPanelRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/admin/tenants/impersonations", s.handleAdminListImpersonations)
 	mux.HandleFunc("GET /v1/admin/audit-logs", s.handleAdminAuditLogs)
 	mux.HandleFunc("GET /v1/admin/audit-logs/verify", s.handleAdminVerifyAuditLogs)
+
+	// Wave 1 Operational Panels (Abuse Desk, MTA Fleet, Billing/e-Faktur, Tenant 360°, Message Trace & Webhook DLQ)
+	s.registerAdminWave1Routes(mux)
 }
 
 // authenticateAdmin enforces signed revocable session, global admin IP allowlist,
@@ -85,8 +88,19 @@ func (s *Server) liveAdminBadges() map[string]int {
 			activeSess++
 		}
 	}
+	pendingQuarantine := len(s.store.ListAllQuarantine("pending_review"))
+	degradedIPs := 0
+	for _, ip := range s.ipPools.ListAll() {
+		if ip.Status == "blacklisted" || ip.Status == "draining" {
+			degradedIPs++
+		}
+	}
+	failedWebhooks := len(s.webhooks.ListAllDeliveries("failed", "", 200))
 	return map[string]int{
 		"domains":  domStats.PendingAdminReview,
+		"abuse":    pendingQuarantine,
+		"mta":      degradedIPs,
+		"trace":    failedWebhooks,
 		"security": activeSess,
 	}
 }
@@ -191,12 +205,16 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"domains":         domStats,
-		"ip_pools_count":  len(s.ipPools.List("")),
-		"roles_count":     len(s.rbac.ListRoles()),
-		"menus_count":     len(s.rbac.ListAllMenus()),
-		"admin_users":     len(s.adminSec.ListAdmins()),
-		"active_sessions": activeSessions,
+		"domains":             domStats,
+		"ip_pools_count":      len(s.ipPools.ListAll()),
+		"pending_quarantine":  len(s.store.ListAllQuarantine("pending_review")),
+		"total_messages":      s.store.TotalRecordCount(),
+		"failed_webhooks_dlq": len(s.webhooks.ListAllDeliveries("failed", "", 200)),
+		"tenants_count":       len(s.collectKnownWorkspaces()),
+		"roles_count":         len(s.rbac.ListRoles()),
+		"menus_count":         len(s.rbac.ListAllMenus()),
+		"admin_users":         len(s.adminSec.ListAdmins()),
+		"active_sessions":     activeSessions,
 		"audit_chain": map[string]any{
 			"valid":   validChain,
 			"entries": auditCount,

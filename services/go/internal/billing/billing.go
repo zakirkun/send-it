@@ -145,6 +145,43 @@ func (m *Manager) SetSubscription(workspaceID, planCode, currency, gateway strin
 	return *sub, nil
 }
 
+// SetStatus updates billing standing (active | grace_period | past_due | chargeback_frozen).
+func (m *Manager) SetStatus(workspaceID, status string) (Subscription, error) {
+	st := strings.ToLower(strings.TrimSpace(status))
+	switch st {
+	case "active", "grace_period", "past_due", "chargeback_frozen":
+	default:
+		return Subscription{}, errors.New("invalid billing status (use active, grace_period, past_due, or chargeback_frozen)")
+	}
+	sub := m.GetSubscription(workspaceID)
+	sub.Status = st
+	sub.UpdatedAt = time.Now().UTC()
+	m.mu.Lock()
+	m.subs[workspaceID] = &sub
+	m.mu.Unlock()
+	return sub, nil
+}
+
+func (m *Manager) ListAllSubscriptions() []Subscription {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Subscription, 0, len(m.subs))
+	for _, s := range m.subs {
+		out = append(out, *s)
+	}
+	return out
+}
+
+func (m *Manager) ListAllUsage() []UsageMeter {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]UsageMeter, 0, len(m.meters))
+	for _, u := range m.meters {
+		out = append(out, *u)
+	}
+	return out
+}
+
 func (m *Manager) RecordUsage(workspaceID, metric string, delta int64) {
 	if delta <= 0 {
 		return

@@ -117,6 +117,27 @@ func (d *Dispatcher) ListEndpoints(workspaceID string) []Endpoint {
 	return out
 }
 
+func (d *Dispatcher) ListAllEndpoints() []Endpoint {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make([]Endpoint, 0, len(d.endpoints))
+	for _, ep := range d.endpoints {
+		out = append(out, *ep)
+	}
+	return out
+}
+
+func (d *Dispatcher) ToggleEndpointActive(endpointID string, active bool) (Endpoint, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ep, ok := d.endpoints[strings.TrimSpace(endpointID)]
+	if !ok {
+		return Endpoint{}, errors.New("webhook endpoint not found")
+	}
+	ep.IsActive = active
+	return *ep, nil
+}
+
 func (d *Dispatcher) DeleteEndpoint(workspaceID, endpointID string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -144,6 +165,56 @@ func (d *Dispatcher) ListDeliveries(workspaceID string, limit int) []Delivery {
 		}
 	}
 	return out
+}
+
+// ListAllDeliveries returns global webhook deliveries across tenants (for Admin DLQ & debugging).
+func (d *Dispatcher) ListAllDeliveries(statusFilter, workspaceFilter string, limit int) []Delivery {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if limit <= 0 || limit > 200 {
+		limit = 80
+	}
+	st := strings.ToLower(strings.TrimSpace(statusFilter))
+	ws := strings.TrimSpace(workspaceFilter)
+	out := make([]Delivery, 0, limit)
+	for _, del := range d.deliveries {
+		if ws != "" && del.WorkspaceID != ws {
+			continue
+		}
+		if st != "" && st != "all" && strings.ToLower(del.Status) != st {
+			continue
+		}
+		out = append(out, *del)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// ReplayAdmin synchronously replays any tenant's recorded webhook delivery from the Admin DLQ console.
+func (d *Dispatcher) ReplayAdmin(ctx context.Context, deliveryID string) (Delivery, error) {
+	d.mu.RLock()
+	var target *Delivery
+	for _, del := range d.deliveries {
+		if del.ID == strings.TrimSpace(deliveryID) {
+			target = del
+			break
+		}
+	}
+	if target == nil {
+		d.mu.RUnlock()
+		return Delivery{}, errors.New("delivery not found")
+	}
+	ep := d.endpoints[target.EndpointID]
+	d.mu.RUnlock()
+	if ep == nil {
+		return Delivery{}, errors.New("webhook endpoint no longer exists")
+	}
+	d.attemptOnce(ctx, ep, target)
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return *target, nil
 }
 
 // Emit fans out an event asynchronously to all matching active workspace webhooks.

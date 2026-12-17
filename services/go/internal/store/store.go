@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -178,6 +179,56 @@ func (s *MemoryStore) ListByWorkspace(workspaceID string, limit int) []MessageRe
 	return out
 }
 
+// SearchRecords performs a cross-tenant Global Message Trace search for Internal Admin support/ops.
+func (s *MemoryStore) SearchRecords(query, workspaceFilter, statusFilter string, limit int) []MessageRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	ws := strings.TrimSpace(workspaceFilter)
+	st := strings.ToLower(strings.TrimSpace(statusFilter))
+
+	out := make([]MessageRecord, 0, limit)
+	for _, r := range s.records {
+		if ws != "" && r.WorkspaceID != ws {
+			continue
+		}
+		if st != "" && strings.ToLower(r.Status) != st && strings.ToLower(r.GuardVerdict) != st {
+			continue
+		}
+		if q != "" {
+			matched := strings.Contains(strings.ToLower(r.ID), q) ||
+				strings.Contains(strings.ToLower(r.WorkspaceID), q) ||
+				strings.Contains(strings.ToLower(r.From), q) ||
+				strings.Contains(strings.ToLower(r.Subject), q)
+			if !matched {
+				for _, recip := range r.To {
+					if strings.Contains(strings.ToLower(recip), q) {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, r)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func (s *MemoryStore) TotalRecordCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.records)
+}
+
 // --- Quarantine Queue ---
 
 func (s *MemoryStore) AddQuarantine(item QuarantineItem) QuarantineItem {
@@ -208,6 +259,62 @@ func (s *MemoryStore) ListQuarantine(workspaceID string) []QuarantineItem {
 		}
 	}
 	return out
+}
+
+// ListAllQuarantine returns quarantine items across all workspaces (newest first), optionally filtered by status.
+func (s *MemoryStore) ListAllQuarantine(statusFilter string) []QuarantineItem {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st := strings.ToLower(strings.TrimSpace(statusFilter))
+	out := make([]QuarantineItem, 0, len(s.quarantine))
+	for _, q := range s.quarantine {
+		if st != "" && st != "all" && strings.ToLower(q.Status) != st {
+			continue
+		}
+		out = append(out, *q)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+func (s *MemoryStore) GetQuarantineByID(id string) (QuarantineItem, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	q, ok := s.quarantine[strings.TrimSpace(id)]
+	if !ok {
+		return QuarantineItem{}, false
+	}
+	return *q, true
+}
+
+// ResolveQuarantineByID resolves any workspace's quarantine item from the Internal Admin Abuse Desk.
+func (s *MemoryStore) ResolveQuarantineByID(id, newStatus string) (QuarantineItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q, ok := s.quarantine[strings.TrimSpace(id)]
+	if !ok {
+		return QuarantineItem{}, errors.New("quarantine item not found")
+	}
+	if q.Status != "pending_review" {
+		return QuarantineItem{}, errors.New("quarantine item already resolved as " + q.Status)
+	}
+	now := time.Now().UTC()
+	q.Status = newStatus
+	q.ResolvedAt = &now
+	for i := range s.records {
+		if s.records[i].ID == q.MessageID {
+			if newStatus == "released" {
+				s.records[i].Status = "queued"
+				s.records[i].GuardVerdict = "pass"
+			} else {
+				s.records[i].Status = "blocked"
+				s.records[i].GuardVerdict = "block"
+			}
+			break
+		}
+	}
+	s.saveSnapshotLocked()
+	return *q, nil
 }
 
 func (s *MemoryStore) ResolveQuarantine(workspaceID, id, newStatus string) (QuarantineItem, error) {
@@ -282,6 +389,21 @@ func (s *MemoryStore) ListSuppressions(workspaceID string) []SuppressionEntry {
 			out = append(out, *e)
 		}
 	}
+	return out
+}
+
+func (s *MemoryStore) ListAllSuppressions(query string) []SuppressionEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	q := strings.ToLower(strings.TrimSpace(query))
+	out := make([]SuppressionEntry, 0, len(s.suppressions))
+	for _, e := range s.suppressions {
+		if q != "" && !strings.Contains(strings.ToLower(e.Email), q) && !strings.Contains(strings.ToLower(e.WorkspaceID), q) {
+			continue
+		}
+		out = append(out, *e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
 }
 
@@ -403,6 +525,50 @@ func (s *MemoryStore) PromoteTrustTier(workspaceID, defaultTier, targetTier stri
 		tp.UpdatedAt = time.Now().UTC()
 		s.saveSnapshotLocked()
 	}
+	return *tp
+}
+
+// ListAllTrustProfiles returns all tracked workspace Trust Profiles sorted by WorkspaceID.
+func (s *MemoryStore) ListAllTrustProfiles() []TrustProfile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]TrustProfile, 0, len(s.trust))
+	for wsID := range s.trust {
+		out = append(out, *s.ensureTrustLocked(wsID, "T1"))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].WorkspaceID < out[j].WorkspaceID })
+	return out
+}
+
+// SetTrustProfileAdmin lets Trust & Safety directly set tier (T0..T4) and/or freeze/unfreeze a workspace.
+func (s *MemoryStore) SetTrustProfileAdmin(workspaceID, targetTier string, frozen *bool, freezeReason string) TrustProfile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tp := s.ensureTrustLocked(workspaceID, "T1")
+	if strings.TrimSpace(targetTier) != "" {
+		tier := strings.ToUpper(strings.TrimSpace(targetTier))
+		tp.TrustScore = initialScoreForTier(tier)
+		tp.TrustTier = tierForScore(tp.TrustScore)
+	}
+	if frozen != nil {
+		tp.AutoFrozen = *frozen
+		if *frozen {
+			if strings.TrimSpace(freezeReason) == "" {
+				freezeReason = "Manually frozen by Trust & Safety Admin"
+			}
+			tp.FreezeReason = strings.TrimSpace(freezeReason)
+		} else {
+			tp.FreezeReason = ""
+			tp.RecentBlockTimes = nil
+			tp.HardBlocks10Min = 0
+			if tp.TrustScore < 30 {
+				tp.TrustScore = 30
+				tp.TrustTier = tierForScore(tp.TrustScore)
+			}
+		}
+	}
+	tp.UpdatedAt = time.Now().UTC()
+	s.saveSnapshotLocked()
 	return *tp
 }
 
