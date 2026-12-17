@@ -49,6 +49,9 @@ send-it/
 │       ├── cmd/smtp-ingress/       # Go SMTP Relay (:587 STARTTLS / :465 SMTPS / :2525)
 │       └── internal/               # auth, dkim (2048-bit RSA-SHA256), relay (kumomta|sendmail|direct_mx), guardclient, dnsaudit, store
 ├── apps/web/                       # Next.js 15 + React 19 Send-It Console (:3000)
+├── sdks/
+│   ├── typescript/                 # Official @send-it/sdk (zero-dep Fetch + HMAC-SHA256 webhook helper)
+│   └── go/                         # Official github.com/send-it/sendit-go client + tests
 └── scripts/
     ├── dev.ps1                     # Local Windows launcher
     └── build-linux.ps1             # Cross-compile static Linux amd64 Go binaries

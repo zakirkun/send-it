@@ -222,3 +222,86 @@ paths:
           schema: { type: string }
       responses:
         "200": { description: Key revoked }
+
+  /v1/verify:
+    post:
+      summary: Deep Email Verification (syntax, typo, DEA, role, DNS MX, optional SMTP RCPT-TO + catch-all)
+      responses:
+        "200": { description: Mailbox deliverability verdict and risk score }
+
+  /v1/verify/bulk:
+    post:
+      summary: Bulk Email Verification (up to 100 emails per call)
+      responses:
+        "200": { description: Summary and per-email verification results }
+
+  /v1/audiences:
+    get: { summary: List workspace audiences, responses: { "200": { description: Audiences } } }
+    post: { summary: Create marketing audience with CAN-SPAM / UU PDP physical address, responses: { "201": { description: Audience created } } }
+
+  /v1/audiences/{id}/contacts:
+    get: { summary: List contacts and UU PDP/GDPR consent status, responses: { "200": { description: Contacts } } }
+    post: { summary: Upsert opted-in contact with immutable consent ledger entry, responses: { "201": { description: Contact upserted } } }
+
+  /v1/audiences/{id}/import:
+    post:
+      summary: Bulk CSV import with automatic Hygiene Pre-Scan (quarantines lists >15% invalid/disposable)
+      responses:
+        "200": { description: Import summary }
+        "422": { description: Dirty list rejected by Hygiene Shield }
+
+  /v1/contacts/{id}/erase:
+    delete:
+      summary: Execute UU PDP Art. 43 / GDPR Art. 17 right-to-erasure (scrubs PII, retains suppression hash)
+      responses:
+        "200": { description: Contact erased }
+
+  /v1/campaigns:
+    get: { summary: List broadcast campaigns and engagement stats, responses: { "200": { description: Campaigns } } }
+    post: { summary: Create broadcast campaign draft, responses: { "201": { description: Campaign created } } }
+
+  /v1/campaigns/{id}/preflight:
+    post: { summary: Run Pre-Flight Guard Gate on broadcast payload, responses: { "200": { description: Pre-flight verdict } } }
+
+  /v1/campaigns/{id}/send:
+    post: { summary: Launch broadcast with automatic RFC 8058 One-Click Unsubscribe and tracking pixel, responses: { "202": { description: Broadcast dispatched } } }
+
+  /t/open/{token}:
+    get:
+      summary: Signed 1x1 transparent GIF open tracking pixel
+      security: []
+      responses: { "200": { description: 1x1 image/gif } }
+
+  /t/click/{token}:
+    get:
+      summary: Signed click tracker with safe-URL redirect validation
+      security: []
+      responses: { "302": { description: Redirect to verified destination URL } }
+
+  /t/unsub/{token}:
+    post:
+      summary: RFC 8058 One-Click Unsubscribe POST endpoint (updates consent ledger & suppresses immediately)
+      security: []
+      responses: { "200": { description: Unsubscribed } }
+
+  /v1/billing/summary:
+    get:
+      summary: Retrieve plan, current-month usage meter, and invoice preview (IDR 11% effective PPN / USD Stripe)
+      responses: { "200": { description: Billing summary } }
+
+  /v1/billing/subscription:
+    post:
+      summary: Update subscription tier, currency (IDR/USD), and payment gateway (midtrans/xendit/stripe)
+      responses: { "200": { description: Subscription updated } }
+
+  /v1/billing/webhooks/midtrans:
+    post:
+      summary: Midtrans SHA-512 verified payment notification webhook
+      security: []
+      responses: { "200": { description: Webhook acknowledged } }
+
+  /v1/billing/webhooks/stripe:
+    post:
+      summary: Stripe HMAC-SHA256 verified billing webhook
+      security: []
+      responses: { "200": { description: Webhook acknowledged } }

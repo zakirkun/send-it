@@ -289,3 +289,163 @@ export const createAPIKey = (
   });
 export const revokeAPIKey = (apiKey: string, id: string) =>
   reqJSON<{ revoked: boolean }>(`/v1/api-keys/${id}`, apiKey, { method: "DELETE" });
+
+// Phase 2: Email Verifier
+export interface VerifyEmailResult {
+  email: string;
+  verdict: "deliverable" | "risky" | "undeliverable" | "unknown";
+  risk_score: number;
+  did_you_mean?: string;
+  mx_host?: string;
+  rfc_status_code: string;
+  checks: {
+    syntax_valid: boolean;
+    mx_valid: boolean;
+    smtp_deliverable: boolean;
+    is_disposable: boolean;
+    is_role_account: boolean;
+    is_catch_all: boolean;
+  };
+}
+
+export const verifyEmail = (apiKey: string, email: string, smtpProbe: boolean) =>
+  reqJSON<VerifyEmailResult>("/v1/verify", apiKey, {
+    method: "POST",
+    body: JSON.stringify({ email, smtp_probe: smtpProbe }),
+  });
+
+// Phase 2: Audiences, Contacts & UU PDP DSAR
+export interface Audience {
+  id: string;
+  name: string;
+  physical_address: string;
+  contact_count: number;
+}
+
+export interface Contact {
+  id: string;
+  audience_id: string;
+  email: string;
+  first_name?: string;
+  consent_status: string;
+  consent_basis: string;
+  erased_at?: string;
+}
+
+export interface Campaign {
+  id: string;
+  name: string;
+  audience_id: string;
+  from: string;
+  subject: string;
+  status: string;
+  preflight_spam_score: number;
+  preflight_grade?: string;
+  stats: {
+    total_targeted: number;
+    queued: number;
+    skipped_suppressed: number;
+    blocked: number;
+    opens: number;
+    clicks: number;
+    unsubscribes: number;
+  };
+}
+
+export const listAudiences = (apiKey: string) => reqJSON<{ items: Audience[] }>("/v1/audiences", apiKey);
+export const createAudience = (apiKey: string, name: string, physicalAddress: string) =>
+  reqJSON<Audience>("/v1/audiences", apiKey, {
+    method: "POST",
+    body: JSON.stringify({ name, physical_address: physicalAddress }),
+  });
+export const listContacts = (apiKey: string, audienceId: string) =>
+  reqJSON<{ items: Contact[] }>(`/v1/audiences/${audienceId}/contacts`, apiKey);
+export const upsertContact = (
+  apiKey: string,
+  audienceId: string,
+  email: string,
+  firstName: string
+) =>
+  reqJSON<Contact>(`/v1/audiences/${audienceId}/contacts`, apiKey, {
+    method: "POST",
+    body: JSON.stringify({
+      email,
+      first_name: firstName,
+      consent_basis: "explicit_opt_in",
+      source: "console",
+    }),
+  });
+export const eraseContactDSAR = (apiKey: string, contactId: string) =>
+  reqJSON<{ status: string; contact: Contact }>(`/v1/contacts/${contactId}/erase`, apiKey, {
+    method: "DELETE",
+  });
+
+export const listCampaigns = (apiKey: string) => reqJSON<{ items: Campaign[] }>("/v1/campaigns", apiKey);
+export const createCampaign = (
+  apiKey: string,
+  payload: {
+    name: string;
+    audience_id: string;
+    from: string;
+    subject: string;
+    html_body: string;
+    text_body: string;
+  }
+) =>
+  reqJSON<Campaign>("/v1/campaigns", apiKey, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+export const preflightCampaign = (apiKey: string, id: string) =>
+  reqJSON<{ passed: boolean; campaign: Campaign }>(`/v1/campaigns/${id}/preflight`, apiKey, {
+    method: "POST",
+  });
+export const sendCampaign = (apiKey: string, id: string) =>
+  reqJSON<{ campaign: Campaign; sample_track_token: string }>(`/v1/campaigns/${id}/send`, apiKey, {
+    method: "POST",
+  });
+
+// Phase 2: Dual-Currency Billing (IDR / USD)
+export interface BillingSummary {
+  subscription: {
+    plan_code: string;
+    currency: string;
+    gateway: string;
+    status: string;
+  };
+  usage: {
+    period_month: string;
+    tx_emails_sent: number;
+    mkt_emails_sent: number;
+    guard_checks_run: number;
+    verifications_run: number;
+  };
+  invoice_preview: {
+    plan_code: string;
+    currency: string;
+    gateway: string;
+    subtotal_minor: number;
+    overage_minor: number;
+    tax_label: string;
+    tax_minor: number;
+    total_minor: number;
+    overage_emails: number;
+  };
+}
+
+export const fetchBillingSummary = (apiKey: string) =>
+  reqJSON<BillingSummary>("/v1/billing/summary", apiKey);
+export const updateSubscription = (
+  apiKey: string,
+  planCode: string,
+  currency: string,
+  gateway: string
+) =>
+  reqJSON<{ subscription: BillingSummary["subscription"]; invoice_preview: BillingSummary["invoice_preview"] }>(
+    "/v1/billing/subscription",
+    apiKey,
+    {
+      method: "POST",
+      body: JSON.stringify({ plan_code: planCode, currency, gateway }),
+    }
+  );

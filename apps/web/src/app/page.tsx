@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { BroadcastsTab } from "@/components/BroadcastsTab";
 import { DomainsTab } from "@/components/DomainsTab";
 import { GuardOpsTab } from "@/components/GuardOpsTab";
+import { VerifierBillingTab } from "@/components/VerifierBillingTab";
 import { WebhooksKeysTab } from "@/components/WebhooksKeysTab";
 import {
   API_BASE,
@@ -51,7 +53,7 @@ const PRESETS = {
   },
 };
 
-type TabKey = "sandbox" | "domains" | "guard_ops" | "webhooks_keys";
+type TabKey = "sandbox" | "broadcasts" | "domains" | "guard_ops" | "verifier_billing" | "webhooks_keys";
 
 export default function ConsolePage() {
   const [activeTab, setActiveTab] = useState<TabKey>("sandbox");
@@ -164,10 +166,12 @@ export default function ConsolePage() {
   }
 
   const tabs: Array<{ id: TabKey; label: string }> = [
-    { id: "sandbox", label: "Guard & Send Sandbox" },
-    { id: "domains", label: "Domains & DKIM DNS" },
+    { id: "sandbox", label: "Guard & Send" },
+    { id: "broadcasts", label: "Broadcasts & Audiences" },
+    { id: "domains", label: "Domains & DKIM" },
     { id: "guard_ops", label: "Quarantine & Suppressions" },
-    { id: "webhooks_keys", label: "Webhooks & API Keys" },
+    { id: "verifier_billing", label: "Verifier & Billing (IDR/USD)" },
+    { id: "webhooks_keys", label: "Webhooks & Keys" },
   ];
 
   return (
@@ -180,7 +184,7 @@ export default function ConsolePage() {
             </span>
             <h1 className="text-xl font-semibold tracking-tight text-zinc-100">Send-It Console</h1>
             <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-xs text-emerald-300">
-              Phase 1 MVP
+              Phase 2 Launch
             </span>
           </div>
           <p className="mt-1.5 text-sm text-zinc-400">
@@ -231,8 +235,10 @@ export default function ConsolePage() {
         ))}
       </nav>
 
+      {activeTab === "broadcasts" && <BroadcastsTab apiKey={apiKey} />}
       {activeTab === "domains" && <DomainsTab apiKey={apiKey} />}
       {activeTab === "guard_ops" && <GuardOpsTab apiKey={apiKey} />}
+      {activeTab === "verifier_billing" && <VerifierBillingTab apiKey={apiKey} />}
       {activeTab === "webhooks_keys" && <WebhooksKeysTab apiKey={apiKey} />}
 
       {activeTab === "sandbox" && (

@@ -11,25 +11,36 @@ import (
 	"strings"
 	"time"
 
+	"github.com/send-it/sendit-core/internal/audiences"
 	"github.com/send-it/sendit-core/internal/auth"
+	"github.com/send-it/sendit-core/internal/billing"
+	"github.com/send-it/sendit-core/internal/campaigns"
 	"github.com/send-it/sendit-core/internal/dnsaudit"
 	"github.com/send-it/sendit-core/internal/domains"
 	"github.com/send-it/sendit-core/internal/guardclient"
 	"github.com/send-it/sendit-core/internal/ratelimit"
 	"github.com/send-it/sendit-core/internal/relay"
 	"github.com/send-it/sendit-core/internal/store"
+	"github.com/send-it/sendit-core/internal/tracking"
+	"github.com/send-it/sendit-core/internal/verifier"
 	"github.com/send-it/sendit-core/internal/webhooks"
 )
 
 type Server struct {
-	auth     *auth.Store
-	guard    guardclient.Evaluator
-	store    *store.MemoryStore
-	mailer   *relay.Mailer
-	limiter  *ratelimit.GCRALimiter
-	domains  *domains.Manager
-	webhooks *webhooks.Dispatcher
-	logger   *slog.Logger
+	auth         *auth.Store
+	guard        guardclient.Evaluator
+	store        *store.MemoryStore
+	mailer       *relay.Mailer
+	limiter      *ratelimit.GCRALimiter
+	domains      *domains.Manager
+	webhooks     *webhooks.Dispatcher
+	verifier     *verifier.Engine
+	audiences    *audiences.Manager
+	campaigns    *campaigns.Manager
+	tracking     *tracking.Signer
+	billing      *billing.Manager
+	publicBaseURL string
+	logger       *slog.Logger
 }
 
 type sendEmailRequest struct {
@@ -74,15 +85,25 @@ func NewServer(
 	if mailer == nil {
 		mailer = relay.New(relay.Config{Driver: relay.DriverNoop})
 	}
+	publicBase := strings.TrimRight(os.Getenv("PUBLIC_TRACKING_BASE_URL"), "/")
+	if publicBase == "" {
+		publicBase = "http://localhost:8080"
+	}
 	return &Server{
-		auth:     authStore,
-		guard:    guard,
-		store:    memStore,
-		mailer:   mailer,
-		limiter:  ratelimit.NewGCRALimiter(),
-		domains:  domains.NewManager(),
-		webhooks: webhooks.NewDispatcher(),
-		logger:   logger,
+		auth:          authStore,
+		guard:         guard,
+		store:         memStore,
+		mailer:        mailer,
+		limiter:       ratelimit.NewGCRALimiter(),
+		domains:       domains.NewManager(),
+		webhooks:      webhooks.NewDispatcher(),
+		verifier:      verifier.NewEngine(os.Getenv("MAIL_HOSTNAME")),
+		audiences:     audiences.NewManager(),
+		campaigns:     campaigns.NewManager(),
+		tracking:      tracking.NewSigner(os.Getenv("TRACKING_HMAC_SECRET")),
+		billing:       billing.NewManager(),
+		publicBaseURL: publicBase,
+		logger:        logger,
 	}
 }
 
@@ -128,6 +149,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/api-keys", s.handleCreateAPIKey)
 	mux.HandleFunc("DELETE /v1/api-keys/{id}", s.handleRevokeAPIKey)
 
+	// Phase 2: Verifier, Audiences/UU PDP, Templates, Broadcasts, Tracking/RFC 8058 & Billing
+	s.registerPhase2Routes(mux)
+
 	return withCORS(mux)
 }
 
@@ -171,7 +195,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"service":      "ingest-api",
-		"phase":        "phase-1-mvp",
+		"phase":        "phase-2-public-launch",
 		"status":       "ok",
 		"guard_engine": guardStatus,
 		"mail_driver":  s.mailer.Driver(),
@@ -426,6 +450,11 @@ func (s *Server) processSingleEmail(ctx context.Context, principal auth.Principa
 	}
 
 	// Verdict == pass: dispatch asynchronously via Native Linux Mailer
+	if streamType == "broadcast" {
+		s.billing.RecordUsage(principal.WorkspaceID, "mkt", int64(len(req.To)))
+	} else {
+		s.billing.RecordUsage(principal.WorkspaceID, "tx", int64(len(req.To)))
+	}
 	if s.mailer.Driver() != relay.DriverNoop {
 		go s.dispatchNative(msgID, principal.WorkspaceID, req.Stream, principal.TrustTier, req.From, req.To, req.Subject, req.Text, req.HTML, req.Headers)
 	}
@@ -511,6 +540,7 @@ func (s *Server) handleGuardCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "guard_unavailable", "Send-It Guard engine is temporarily unreachable.")
 		return
 	}
+	s.billing.RecordUsage(principal.WorkspaceID, "guard_check", 1)
 
 	var dns *dnsaudit.AuditResult
 	if req.CheckDNS {

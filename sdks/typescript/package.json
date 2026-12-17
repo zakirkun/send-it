@@ -1,0 +1,19 @@
+{
+  "name": "@send-it/sdk",
+  "version": "0.2.0",
+  "description": "Official TypeScript/Node.js SDK for Send-It Email API, 4-Layer Anti-Fraud Guard, Email Verifier, and Broadcast Campaigns.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  },
+  "license": "Apache-2.0"
+}
