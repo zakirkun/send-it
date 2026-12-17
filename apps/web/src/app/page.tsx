@@ -93,6 +93,7 @@ export default function ConsolePage() {
   const [logs, setLogs] = useState<MessageLogItem[]>([]);
   const [trustTier, setTrustTier] = useState("T2");
   const [trustScore, setTrustScore] = useState<number | null>(null);
+  const [statusBanners, setStatusBanners] = useState<Array<{ id: string; title: string; message: string; severity: string }>>([]);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -110,6 +111,17 @@ export default function ConsolePage() {
       setTrustScore(logResp.trust_score ?? null);
     } catch {
       // API unreachable
+    }
+    try {
+      const stRes = await fetch(`${API_BASE}/v1/status`, { cache: "no-store" });
+      if (stRes.ok) {
+        const stData = (await stRes.json()) as {
+          active_incidents?: Array<{ id: string; title: string; message: string; severity: string }>;
+        };
+        setStatusBanners(stData.active_incidents ?? []);
+      }
+    } catch {
+      // Status unreachable
     }
   }, [apiKey]);
 
@@ -192,6 +204,22 @@ export default function ConsolePage() {
 
   return (
     <main className="mx-auto max-w-6xl px-6 py-8">
+      {statusBanners.length > 0 && (
+        <div className="mb-4 space-y-2">
+          {statusBanners.map((b) => (
+            <div
+              key={b.id}
+              className={`rounded-xl border px-4 py-2.5 text-xs ${
+                b.severity === "major_outage"
+                  ? "border-rose-500/50 bg-rose-500/15 text-rose-200"
+                  : "border-amber-500/40 bg-amber-500/10 text-amber-200"
+              }`}
+            >
+              <strong className="font-mono uppercase">[{b.severity}] {b.title}:</strong> {b.message}
+            </div>
+          ))}
+        </div>
+      )}
       <header className="mb-6 flex flex-col justify-between gap-4 border-b border-zinc-800 pb-6 md:flex-row md:items-center">
         <div>
           <div className="flex items-center gap-3">

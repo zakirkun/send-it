@@ -144,6 +144,9 @@ export const fetchAdminOverview = (token: string) =>
     active_killswitches: number;
     pending_approvals: number;
     guard_shadow_hits: number;
+    pending_kyc: number;
+    active_breaches: number;
+    active_incidents: number;
     pending_quarantine: number;
     total_messages: number;
     failed_webhooks_dlq: number;
@@ -873,4 +876,300 @@ export const delistGlobalSuppression = (
   adminReq<{ delisted: boolean }>("/v1/admin/suppressions", token, {
     method: "DELETE",
     body: JSON.stringify(payload),
+  });
+
+// --- Wave 3: KYC Vetting, KumoMTA/Postmaster/SNDS Radar, UU PDP/DSAR/Legal Hold, Status & Passkeys ---
+
+export interface KYCApplicationItem {
+  id: string;
+  workspace_id: string;
+  company_name: string;
+  signup_email: string;
+  sending_domain: string;
+  country: string;
+  payment_bin_country: string;
+  tax_id_number: string;
+  signup_ip: string;
+  is_vpn_or_tor: boolean;
+  domain_age_days: number;
+  expected_monthly_volume: number;
+  use_case: string;
+  fraud_score: number;
+  risk_level: string;
+  risk_signals: string[];
+  lookalike_brand?: string;
+  status: string;
+  graduated_tier?: string;
+  reviewed_by?: string;
+  review_note?: string;
+}
+
+export interface BrandCheckResult {
+  domain: string;
+  is_lookalike: boolean;
+  matched_brand?: string;
+  reason: string;
+  risk_score: number;
+}
+
+export interface MTAQueueSnapshot {
+  queue_name: string;
+  workspace_id: string;
+  routing_domain: string;
+  ready_count: number;
+  scheduled_count: number;
+  deferred_count: number;
+  last_smtp_code: string;
+  last_smtp_message: string;
+  state: string;
+  updated_at: string;
+}
+
+export interface TrafficShapingRule {
+  mx_domain: string;
+  max_connection_rate: string;
+  max_concurrent: number;
+  max_deliveries_per_conn: number;
+  retry_backoff: string;
+  updated_by?: string;
+}
+
+export interface PostmasterMetric {
+  domain: string;
+  workspace_id: string;
+  domain_reputation: string;
+  ip_reputation: string;
+  spam_rate_pct: number;
+  dkim_pass_pct: number;
+  spf_pass_pct: number;
+  dmarc_pass_pct: number;
+  tls_encrypted_pct: number;
+  feedback_id_complaints: number;
+  google_compliant: boolean;
+  date: string;
+}
+
+export interface SNDSMetric {
+  ip_address: string;
+  pool_name: string;
+  color: string;
+  complaint_rate_pct: number;
+  spam_trap_hits: number;
+  filter_result: string;
+  sample_volume: number;
+  trap_alarm: boolean;
+  date: string;
+}
+
+export interface UUPDPBreachIncident {
+  id: string;
+  title: string;
+  severity: string;
+  affected_workspaces: string[];
+  exposed_data_types: string[];
+  summary: string;
+  mitigation_steps: string;
+  discovered_at: string;
+  statutory_deadline: string;
+  notified_subjects: boolean;
+  notified_komdigi: boolean;
+  notified_bssn: boolean;
+  status: string;
+  declared_by: string;
+  notice_data_subject_id: string;
+  notice_regulator_id: string;
+  notice_controller_en: string;
+}
+
+export interface DSARRequestItem {
+  id: string;
+  workspace_id: string;
+  subject_email: string;
+  request_type: string;
+  regime: string;
+  status: string;
+  certificate_id?: string;
+  erasure_proof_sha256?: string;
+  fulfilled_by?: string;
+  created_at: string;
+}
+
+export interface LegalHoldItem {
+  id: string;
+  workspace_id: string;
+  authority: string;
+  reference_code: string;
+  reason: string;
+  active: boolean;
+  placed_by: string;
+  lifted_by?: string;
+  created_at: string;
+}
+
+export interface StatusIncidentItem {
+  id: string;
+  title: string;
+  message: string;
+  severity: string;
+  affected_components: string[];
+  active: boolean;
+  published_by: string;
+  created_at: string;
+}
+
+export interface PasskeyCredentialItem {
+  id: string;
+  admin_email: string;
+  label: string;
+  aaguid: string;
+  transports: string[];
+  public_key_fingerprint: string;
+  revoked: boolean;
+  created_at: string;
+}
+
+export const listKYCApplications = (token: string, status = "") =>
+  adminReq<{ pending_count: number; count: number; items: KYCApplicationItem[] }>(
+    `/v1/admin/kyc${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    token
+  );
+
+export const submitKYCApplication = (token: string, payload: Partial<KYCApplicationItem>) =>
+  adminReq<KYCApplicationItem>("/v1/admin/kyc", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const decideKYCApplication = (
+  token: string,
+  id: string,
+  payload: { decision: "approve" | "request_info" | "reject_ban"; target_tier?: string; note: string }
+) =>
+  adminReq<KYCApplicationItem>(`/v1/admin/kyc/${encodeURIComponent(id)}/decide`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const checkBrandLookalike = (token: string, domain: string) =>
+  adminReq<BrandCheckResult>(`/v1/admin/kyc/brand-check?domain=${encodeURIComponent(domain)}`, token);
+
+export const fetchQueuesAndRadar = (token: string) =>
+  adminReq<{
+    mail_driver: string;
+    queues: MTAQueueSnapshot[];
+    traffic_shaping: TrafficShapingRule[];
+    kumomta_lua: string;
+    postmaster: PostmasterMetric[];
+    snds: SNDSMetric[];
+  }>("/v1/admin/queues", token);
+
+export const mutateKumoQueue = (
+  token: string,
+  action: "suspend" | "resume" | "flush" | "drop",
+  queue_name: string,
+  reason: string
+) =>
+  adminReq<MTAQueueSnapshot>(`/v1/admin/queues/${action}`, token, {
+    method: "POST",
+    body: JSON.stringify({ queue_name, reason }),
+  });
+
+export const upsertTrafficShaping = (token: string, rule: TrafficShapingRule) =>
+  adminReq<{ rule: TrafficShapingRule; kumomta_lua: string }>("/v1/admin/queues/shaping", token, {
+    method: "PUT",
+    body: JSON.stringify(rule),
+  });
+
+export const fetchPrivacyOverview = (token: string) =>
+  adminReq<{
+    active_breaches: number;
+    breaches: UUPDPBreachIncident[];
+    dsar_requests: DSARRequestItem[];
+    legal_holds: LegalHoldItem[];
+    incidents: StatusIncidentItem[];
+  }>("/v1/admin/privacy/overview", token);
+
+export const declareUUPDPBreach = (
+  token: string,
+  payload: {
+    title: string;
+    severity: string;
+    affected_workspaces: string[];
+    exposed_data_types: string[];
+    summary: string;
+    mitigation_steps: string;
+  }
+) =>
+  adminReq<UUPDPBreachIncident>("/v1/admin/privacy/breaches", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const updateBreachMilestones = (
+  token: string,
+  id: string,
+  payload: { notified_subjects: boolean; notified_komdigi: boolean; notified_bssn: boolean; status?: string }
+) =>
+  adminReq<UUPDPBreachIncident>(`/v1/admin/privacy/breaches/${encodeURIComponent(id)}`, token, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+
+export const createDSARRequest = (
+  token: string,
+  payload: { workspace_id: string; subject_email: string; request_type: string; regime: string }
+) =>
+  adminReq<DSARRequestItem>("/v1/admin/privacy/dsar", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const fulfillDSARRequest = (token: string, id: string) =>
+  adminReq<DSARRequestItem>(`/v1/admin/privacy/dsar/${encodeURIComponent(id)}/fulfill`, token, {
+    method: "POST",
+  });
+
+export const createLegalHold = (
+  token: string,
+  payload: { workspace_id: string; authority: string; reference_code: string; reason: string }
+) =>
+  adminReq<LegalHoldItem>("/v1/admin/privacy/legal-holds", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const liftLegalHold = (token: string, id: string) =>
+  adminReq<LegalHoldItem>(`/v1/admin/privacy/legal-holds/${encodeURIComponent(id)}/lift`, token, {
+    method: "POST",
+  });
+
+export const publishStatusIncident = (
+  token: string,
+  payload: { title: string; message: string; severity: string; affected_components: string[] }
+) =>
+  adminReq<StatusIncidentItem>("/v1/admin/incidents", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const resolveStatusIncident = (token: string, id: string) =>
+  adminReq<StatusIncidentItem>(`/v1/admin/incidents/${encodeURIComponent(id)}/resolve`, token, {
+    method: "POST",
+  });
+
+export const listAdminPasskeys = (token: string) =>
+  adminReq<{ count: number; items: PasskeyCredentialItem[] }>("/v1/admin/security/passkeys", token);
+
+export const registerAdminPasskey = (
+  token: string,
+  payload: { admin_email?: string; label: string; transports: string[] }
+) =>
+  adminReq<PasskeyCredentialItem>("/v1/admin/security/passkeys", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const revokeAdminPasskey = (token: string, id: string) =>
+  adminReq<{ revoked: boolean }>(`/v1/admin/security/passkeys/${encodeURIComponent(id)}`, token, {
+    method: "DELETE",
   });

@@ -23,6 +23,8 @@ var AllPermissions = []PermissionDef{
 	{Code: "admin:domains:read", Module: "Domains", Description: "Inspect customer domain onboarding queue"},
 	{Code: "admin:domains:approve", Module: "Domains", Description: "Approve, reject, or override DNS on customer domains"},
 	{Code: "admin:domains:suspend", Module: "Domains", Description: "Emergency suspend active sending domains", StepUpMFA: true},
+	{Code: "admin:kyc:read", Module: "Trust & Safety", Description: "View Tenant KYC applications, signup fraud scores, and brand lookalikes"},
+	{Code: "admin:kyc:decide", Module: "Trust & Safety", Description: "Approve/graduate Trust Tiers or reject & ban fraudulent KYC signups", StepUpMFA: true},
 	{Code: "admin:guard:read", Module: "Trust & Safety", Description: "Inspect global quarantine and abuse signals"},
 	{Code: "admin:guard:adjudicate", Module: "Trust & Safety", Description: "Run AI adjudication, release or block quarantine"},
 	{Code: "admin:guard:unfreeze", Module: "Trust & Safety", Description: "Unfreeze circuit-breaker locked workspaces", StepUpMFA: true},
@@ -35,6 +37,8 @@ var AllPermissions = []PermissionDef{
 	{Code: "admin:webhooks:replay", Module: "Support", Description: "Replay failed customer webhooks or pause broken endpoints"},
 	{Code: "admin:mta:read", Module: "Infrastructure", Description: "Inspect KumoMTA IP pools, warmup, and RBL status"},
 	{Code: "admin:mta:manage", Module: "Infrastructure", Description: "Provision IPs, advance warmup, drain to SES", StepUpMFA: true},
+	{Code: "admin:queues:read", Module: "Infrastructure", Description: "Inspect live KumoMTA queues, traffic shaping, Postmaster & SNDS radar"},
+	{Code: "admin:queues:mutate", Module: "Infrastructure", Description: "Suspend/flush/drop KumoMTA queues and live-edit MX traffic shaping", StepUpMFA: true},
 	{Code: "admin:killswitch:read", Module: "SRE", Description: "Inspect emergency kill switches, feature flags, and quota overrides"},
 	{Code: "admin:killswitch:execute", Module: "SRE", Description: "Execute emergency kill switches and manage feature flags or quotas", StepUpMFA: true},
 	{Code: "admin:billing:read", Module: "Finance", Description: "View revenue, usage meters, and invoices"},
@@ -47,6 +51,9 @@ var AllPermissions = []PermissionDef{
 	{Code: "admin:approvals:approve", Module: "Governance", Description: "Approve or reject second-person Four-Eyes high-risk mutations", StepUpMFA: true},
 	{Code: "admin:security:read", Module: "Security", Description: "Inspect active admin sessions and security policies"},
 	{Code: "admin:security:manage", Module: "Security", Description: "Revoke sessions and update global IP CIDR allowlist", StepUpMFA: true},
+	{Code: "admin:privacy:read", Module: "Compliance", Description: "View UU PDP 3x24h breaches, DSAR requests, Legal Holds, and status incidents"},
+	{Code: "admin:privacy:manage", Module: "Compliance", Description: "Declare UU PDP breaches, issue DSAR erasure certificates, and manage Legal Holds", StepUpMFA: true},
+	{Code: "admin:incidents:publish", Module: "SRE", Description: "Publish or resolve public status page and in-app incident banners"},
 }
 
 type Role struct {
@@ -108,7 +115,7 @@ func (e *Engine) seedDefaults() {
 			ID: "role_trust_safety", Slug: "trust_safety_lead", Name: "Trust & Safety Lead",
 			Description: "Domain onboarding approvals, abuse desk, quarantine AI adjudication, and JIT impersonation",
 			Permissions: []string{
-				"admin:overview:read", "admin:domains:*", "admin:guard:*", "admin:guard_rules:*",
+				"admin:overview:read", "admin:domains:*", "admin:kyc:*", "admin:guard:*", "admin:guard_rules:*",
 				"admin:tenants:read", "admin:tenants:write", "admin:tenants:impersonate",
 				"admin:trace:read", "admin:webhooks:replay", "admin:killswitch:read",
 				"admin:approvals:read", "admin:approvals:approve", "admin:audit:read", "admin:audit:verify",
@@ -119,8 +126,8 @@ func (e *Engine) seedDefaults() {
 			ID: "role_deliverability", Slug: "deliverability_ops", Name: "Deliverability & MTA Ops",
 			Description: "KumoMTA IP pools, 30-day warmup, RBL watchdog, and DMARC monitoring",
 			Permissions: []string{
-				"admin:overview:read", "admin:mta:*", "admin:killswitch:*", "admin:guard_rules:read",
-				"admin:domains:read", "admin:trace:read", "admin:webhooks:replay",
+				"admin:overview:read", "admin:mta:*", "admin:queues:*", "admin:killswitch:*", "admin:guard_rules:read",
+				"admin:domains:read", "admin:trace:read", "admin:webhooks:replay", "admin:incidents:publish",
 				"admin:approvals:read", "admin:approvals:approve", "admin:audit:read",
 			},
 			IsSystem: true, UpdatedAt: now,
@@ -130,6 +137,14 @@ func (e *Engine) seedDefaults() {
 			Description: "Dual-currency IDR/USD billing oversight and Indonesia Coretax e-Faktur exports",
 			Permissions: []string{
 				"admin:overview:read", "admin:billing:*", "admin:tenants:read", "admin:audit:read",
+			},
+			IsSystem: true, UpdatedAt: now,
+		},
+		{
+			ID: "role_dpo_compliance", Slug: "dpo_compliance", Name: "DPO & Legal Compliance (UU PDP)",
+			Description: "Indonesia UU PDP 3x24h breach response, DSAR erasure certificates, PSE Komdigi Legal Holds & audit chains",
+			Permissions: []string{
+				"admin:overview:read", "admin:privacy:*", "admin:audit:*", "admin:tenants:read", "admin:kyc:read", "admin:incidents:publish",
 			},
 			IsSystem: true, UpdatedAt: now,
 		},
@@ -150,17 +165,20 @@ func (e *Engine) seedDefaults() {
 	seedMenus := []MenuItem{
 		{ID: "menu_overview", Key: "overview", Label: "Executive Ops", GroupLabel: "Overview", Icon: "activity", Route: "/admin#overview", SortOrder: 10, RequiredPermission: "admin:overview:read", Enabled: true},
 		{ID: "menu_domains", Key: "domains", Label: "Domain Approvals", GroupLabel: "Trust & Safety", Icon: "globe-check", Route: "/admin#domains", SortOrder: 20, RequiredPermission: "admin:domains:read", Enabled: true},
+		{ID: "menu_kyc", Key: "kyc", Label: "KYC & Fraud Vetting", GroupLabel: "Trust & Safety", Icon: "user-check", Route: "/admin#kyc", SortOrder: 25, RequiredPermission: "admin:kyc:read", StepUpMFA: true, Enabled: true},
 		{ID: "menu_abuse", Key: "abuse", Label: "Abuse & Quarantine", GroupLabel: "Trust & Safety", Icon: "shield-alert", Route: "/admin#abuse", SortOrder: 30, RequiredPermission: "admin:guard:read", Enabled: true},
 		{ID: "menu_guard_studio", Key: "guard_studio", Label: "Guard Policy Studio", GroupLabel: "Trust & Safety", Icon: "sliders", Route: "/admin#guard_studio", SortOrder: 35, RequiredPermission: "admin:guard_rules:read", StepUpMFA: true, Enabled: true},
 		{ID: "menu_tenants", Key: "tenants", Label: "Tenants & Impersonation", GroupLabel: "Operations", Icon: "users", Route: "/admin#tenants", SortOrder: 40, RequiredPermission: "admin:tenants:read", StepUpMFA: true, Enabled: true},
 		{ID: "menu_trace", Key: "trace", Label: "Message Trace & DLQ", GroupLabel: "Operations", Icon: "search", Route: "/admin#trace", SortOrder: 45, RequiredPermission: "admin:trace:read", Enabled: true},
 		{ID: "menu_mta", Key: "mta", Label: "MTA Fleet & IP Pools", GroupLabel: "Infrastructure", Icon: "server", Route: "/admin#mta", SortOrder: 50, RequiredPermission: "admin:mta:read", Enabled: true},
+		{ID: "menu_queues", Key: "queues", Label: "KumoMTA & Postmaster", GroupLabel: "Infrastructure", Icon: "radar", Route: "/admin#queues", SortOrder: 52, RequiredPermission: "admin:queues:read", StepUpMFA: true, Enabled: true},
 		{ID: "menu_killswitches", Key: "killswitches", Label: "Kill Switches & Flags", GroupLabel: "Infrastructure", Icon: "zap-off", Route: "/admin#killswitches", SortOrder: 55, RequiredPermission: "admin:killswitch:read", StepUpMFA: true, Enabled: true},
 		{ID: "menu_billing", Key: "billing", Label: "Revenue & e-Faktur", GroupLabel: "Finance", Icon: "receipt", Route: "/admin#billing", SortOrder: 60, RequiredPermission: "admin:billing:read", Enabled: true},
 		{ID: "menu_approvals", Key: "approvals", Label: "Four-Eyes Approvals", GroupLabel: "Governance", Icon: "check-circle", Route: "/admin#approvals", SortOrder: 65, RequiredPermission: "admin:approvals:read", StepUpMFA: true, Enabled: true},
 		{ID: "menu_rbac", Key: "rbac", Label: "Dynamic RBAC & Roles", GroupLabel: "Governance", Icon: "key-round", Route: "/admin#rbac", SortOrder: 70, RequiredPermission: "admin:rbac:read", StepUpMFA: true, Enabled: true},
 		{ID: "menu_menus", Key: "menus", Label: "Dynamic Menu Builder", GroupLabel: "Governance", Icon: "layout-list", Route: "/admin#menus", SortOrder: 80, RequiredPermission: "admin:rbac:read", StepUpMFA: true, Enabled: true},
 		{ID: "menu_security", Key: "security", Label: "Security & Sessions", GroupLabel: "Security", Icon: "lock", Route: "/admin#security", SortOrder: 90, RequiredPermission: "admin:security:read", StepUpMFA: true, Enabled: true},
+		{ID: "menu_privacy", Key: "privacy", Label: "UU PDP, DSAR & Status", GroupLabel: "Security", Icon: "scale", Route: "/admin#privacy", SortOrder: 95, RequiredPermission: "admin:privacy:read", StepUpMFA: true, Enabled: true},
 		{ID: "menu_audit", Key: "audit", Label: "SHA-256 Audit Chain", GroupLabel: "Security", Icon: "file-check", Route: "/admin#audit", SortOrder: 100, RequiredPermission: "admin:audit:read", Enabled: true},
 	}
 	for i := range seedMenus {

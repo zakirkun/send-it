@@ -8,8 +8,11 @@ import { ApprovalsPanel } from "@/components/admin/ApprovalsPanel";
 import { BillingOpsPanel } from "@/components/admin/BillingOpsPanel";
 import { GuardStudioPanel } from "@/components/admin/GuardStudioPanel";
 import { KillSwitchFlagsPanel } from "@/components/admin/KillSwitchFlagsPanel";
+import { KumoRadarPanel } from "@/components/admin/KumoRadarPanel";
+import { KycVettingPanel } from "@/components/admin/KycVettingPanel";
 import { MenuBuilderPanel } from "@/components/admin/MenuBuilderPanel";
 import { MtaFleetPanel } from "@/components/admin/MtaFleetPanel";
+import { PrivacyIncidentPanel } from "@/components/admin/PrivacyIncidentPanel";
 import { RbacManagerPanel } from "@/components/admin/RbacManagerPanel";
 import { SecurityCenterPanel } from "@/components/admin/SecurityCenterPanel";
 import { TenantTracePanel } from "@/components/admin/TenantTracePanel";
@@ -28,6 +31,7 @@ const DEMO_ADMINS = [
   { label: "Super Admin (*)", email: "superadmin@send-it.io", pass: "SendItAdmin#2026" },
   { label: "Trust & Safety Lead", email: "trust@send-it.io", pass: "SendItTrust#2026" },
   { label: "Deliverability Ops", email: "deliverability@send-it.io", pass: "SendItMta#2026" },
+  { label: "DPO / Legal (UU PDP)", email: "dpo@send-it.io", pass: "SendItDpo#2026" },
   { label: "Support (Read-Only)", email: "support@send-it.io", pass: "SendItSupport#2026" },
 ];
 
@@ -347,6 +351,16 @@ export default function InternalAdminPage() {
                   <div className="mt-1 text-2xl font-bold text-sky-300">{String(overview.guard_shadow_hits ?? 0)}</div>
                 </div>
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-zinc-500">Pending KYC Vettings</div>
+                  <div className="mt-1 text-2xl font-bold text-amber-300">{String(overview.pending_kyc ?? 0)}</div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-zinc-500">UU PDP Breaches / Status</div>
+                  <div className="mt-1 text-2xl font-bold text-rose-300">
+                    {String(overview.active_breaches ?? 0)} / {String(overview.active_incidents ?? 0)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
                   <div className="text-zinc-500">Active Mail Driver</div>
                   <div className="mt-1 text-lg font-bold text-emerald-400">{String(overview.mail_driver)}</div>
                 </div>
@@ -370,6 +384,13 @@ export default function InternalAdminPage() {
         )}
 
         {activeKey === "domains" && <AdminDomainsTab apiKey={token} />}
+        {activeKey === "kyc" && (
+          <KycVettingPanel
+            token={token}
+            onNavRefresh={() => void syncNavigation(token)}
+            onStepUpRequired={() => setShowStepUpModal(true)}
+          />
+        )}
         {activeKey === "abuse" && (
           <AbuseDeskPanel
             token={token}
@@ -390,6 +411,9 @@ export default function InternalAdminPage() {
             onNavRefresh={() => void syncNavigation(token)}
             onStepUpRequired={() => setShowStepUpModal(true)}
           />
+        )}
+        {activeKey === "queues" && (
+          <KumoRadarPanel token={token} onStepUpRequired={() => setShowStepUpModal(true)} />
         )}
         {activeKey === "killswitches" && (
           <KillSwitchFlagsPanel
@@ -426,6 +450,13 @@ export default function InternalAdminPage() {
         {activeKey === "security" && (
           <SecurityCenterPanel token={token} mode="security" onStepUpRequired={() => setShowStepUpModal(true)} />
         )}
+        {activeKey === "privacy" && (
+          <PrivacyIncidentPanel
+            token={token}
+            onNavRefresh={() => void syncNavigation(token)}
+            onStepUpRequired={() => setShowStepUpModal(true)}
+          />
+        )}
         {activeKey === "tenants" && (
           <TenantTracePanel
             token={token}
@@ -446,7 +477,7 @@ export default function InternalAdminPage() {
           <SecurityCenterPanel token={token} mode="audit" onStepUpRequired={() => setShowStepUpModal(true)} />
         )}
 
-        {!["overview", "domains", "abuse", "guard_studio", "mta", "killswitches", "billing", "approvals", "rbac", "menus", "security", "tenants", "trace", "audit"].includes(activeKey) && (
+        {!["overview", "domains", "kyc", "abuse", "guard_studio", "mta", "queues", "killswitches", "billing", "approvals", "rbac", "menus", "security", "privacy", "tenants", "trace", "audit"].includes(activeKey) && (
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6 text-xs text-zinc-300">
             <h2 className="text-base font-semibold text-zinc-100">
               Dynamic Module: {navigation.find((m) => m.key === activeKey)?.label ?? activeKey}

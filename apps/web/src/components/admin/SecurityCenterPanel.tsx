@@ -8,8 +8,12 @@ import {
   getAdminSecurityPolicy,
   ImpersonationRecord,
   impersonateTenant,
+  listAdminPasskeys,
   listAdminSessions,
   listImpersonations,
+  PasskeyCredentialItem,
+  registerAdminPasskey,
+  revokeAdminPasskey,
   revokeAdminSession,
   StepUpMFARequiredError,
   updateAdminSecurityPolicy,
@@ -25,6 +29,8 @@ export function SecurityCenterPanel({
   onStepUpRequired: () => void;
 }) {
   const [sessions, setSessions] = useState<AdminSession[]>([]);
+  const [passkeys, setPasskeys] = useState<PasskeyCredentialItem[]>([]);
+  const [pkLabel, setPkLabel] = useState("YubiKey 5C NFC / Touch ID");
   const [policy, setPolicy] = useState<AdminSecurityPolicy | null>(null);
   const [cidrText, setCidrText] = useState("");
   const [impersonations, setImpersonations] = useState<ImpersonationRecord[]>([]);
@@ -47,12 +53,14 @@ export function SecurityCenterPanel({
     setErr(null);
     try {
       if (mode === "security") {
-        const [sRes, pRes] = await Promise.all([
+        const [sRes, pRes, pkRes] = await Promise.all([
           listAdminSessions(token),
           getAdminSecurityPolicy(token),
+          listAdminPasskeys(token),
         ]);
         setSessions(sRes.items ?? []);
         setPolicy(pRes);
+        setPasskeys(pkRes.items ?? []);
         setCidrText((pRes.admin_ip_allowlist_cidrs ?? []).join(", "));
       } else if (mode === "tenants") {
         const iRes = await listImpersonations(token);
@@ -177,6 +185,65 @@ export function SecurityCenterPanel({
                       className="rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] text-rose-300"
                     >
                       Force Revoke
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
+            <h3 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-300">
+              FIDO2 / WebAuthn Hardware Passkeys ({passkeys.length})
+            </h3>
+            <div className="mb-3 flex gap-2 text-xs">
+              <input
+                value={pkLabel}
+                onChange={(e) => setPkLabel(e.target.value)}
+                placeholder="Hardware key label (e.g. YubiKey 5C)"
+                className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-zinc-100"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await registerAdminPasskey(token, { label: pkLabel, transports: ["usb", "nfc"] });
+                    setNotice(`Enrolled FIDO2 Passkey "${pkLabel}" and logged to SHA-256 audit chain.`);
+                    await load();
+                  } catch (ex) {
+                    handleErr(ex);
+                  }
+                }}
+                className="rounded-lg bg-emerald-500 px-3.5 py-1.5 font-medium text-zinc-950 hover:bg-emerald-400"
+              >
+                Enroll Passkey (MFA)
+              </button>
+            </div>
+            <div className="space-y-1.5 font-mono text-[11px]">
+              {passkeys.map((pk) => (
+                <div key={pk.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2">
+                  <div>
+                    <span className="font-semibold text-zinc-100">{pk.label}</span>
+                    <span className="ml-2 text-zinc-500">{pk.admin_email} · {pk.transports.join("/")}</span>
+                    <div className="text-[10px] text-zinc-500">{pk.public_key_fingerprint}</div>
+                  </div>
+                  {pk.revoked ? (
+                    <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-rose-300">REVOKED</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await revokeAdminPasskey(token, pk.id);
+                          setNotice(`Revoked FIDO2 Passkey ${pk.id}.`);
+                          await load();
+                        } catch (ex) {
+                          handleErr(ex);
+                        }
+                      }}
+                      className="rounded border border-rose-500/40 px-2.5 py-0.5 text-rose-300"
+                    >
+                      Revoke (MFA)
                     </button>
                   )}
                 </div>

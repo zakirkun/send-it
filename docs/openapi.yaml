@@ -615,3 +615,68 @@ paths:
   /v1/admin/suppressions:
     post: { summary: Add global or workspace suppression entry including hard_bounce, spam_complaint, or spam_trap, responses: { "201": { description: Suppression added } } }
     delete: { summary: Audited delist of non-trap suppression entry (returns 403 spam_trap_protected for verified spam traps; Step-Up MFA), responses: { "200": { description: Delisted }, "403": { description: Verified spam trap protected } } }
+
+  /v1/status:
+    get:
+      summary: Public real-time platform status and active incident banners (consumed by customer console)
+      security: []
+      responses: { "200": { description: Platform status and active incidents } }
+
+  /v1/admin/kyc:
+    get: { summary: List Tenant KYC signup applications sorted by 0-100 fraud risk score (admin:kyc:read), responses: { "200": { description: KYC vetting queue } } }
+    post: { summary: Submit or simulate tenant signup through automated KYC fraud & lookalike risk engine, responses: { "201": { description: Scored KYC application } } }
+
+  /v1/admin/kyc/{id}/decide:
+    post: { summary: Approve & graduate Trust Tier (T1-T3), request info, or reject & ban domain fingerprint (admin:kyc:decide + Step-Up MFA), responses: { "200": { description: Decision applied } } }
+
+  /v1/admin/kyc/brand-check:
+    get: { summary: Scan candidate sending domain for Indonesian & Global brand impersonation / homoglyph lookalikes, responses: { "200": { description: Lookalike analysis } } }
+
+  /v1/admin/queues:
+    get: { summary: KumoMTA live queues, per-MX traffic shaping rules + Lua export, Google Postmaster Tools v2 & Microsoft SNDS radar (admin:queues:read), responses: { "200": { description: Queue and radar telemetry } } }
+
+  /v1/admin/queues/{action}:
+    post: { summary: Mutate KumoMTA queue (suspend, resume, flush, drop) (admin:queues:mutate + Step-Up MFA), responses: { "200": { description: Queue mutated } } }
+
+  /v1/admin/queues/shaping:
+    put: { summary: Update per-MX KumoMTA traffic shaping limits and regenerate Lua shaping snippet (Step-Up MFA), responses: { "200": { description: Shaping saved } } }
+
+  /v1/admin/deliverability/postmaster:
+    post: { summary: Ingest Google Postmaster Tools v2 domain reputation and spam rate telemetry, responses: { "200": { description: Metric ingested } } }
+
+  /v1/admin/deliverability/snds:
+    post: { summary: Ingest Microsoft SNDS IP color & spam trap hits (raises trap_alarm automatically), responses: { "200": { description: SNDS ingested } } }
+
+  /v1/admin/privacy/overview:
+    get: { summary: UU PDP 3x24h breaches, DSAR requests, PSE Komdigi Legal Holds, and status incidents (admin:privacy:read), responses: { "200": { description: Compliance overview } } }
+
+  /v1/admin/privacy/breaches:
+    post: { summary: Declare UU PDP Art. 46 data breach, start 72-hour statutory countdown, and generate bilingual ID/EN notices (Step-Up MFA), responses: { "201": { description: Breach declared } } }
+
+  /v1/admin/privacy/breaches/{id}:
+    put: { summary: Update Data Subject, Komdigi/PDP Authority, and BSSN notification milestones, responses: { "200": { description: Breach updated } } }
+
+  /v1/admin/privacy/dsar:
+    post: { summary: Log inbound UU PDP or GDPR DSAR (erasure, access, portability) request, responses: { "201": { description: DSAR logged } } }
+
+  /v1/admin/privacy/dsar/{id}/fulfill:
+    post: { summary: Fulfill DSAR and mint SHA-256 Certificate of Erasure (returns 409 legal_hold_active if preserved; Step-Up MFA), responses: { "200": { description: Certified }, "409": { description: Blocked by Legal Hold } } }
+
+  /v1/admin/privacy/legal-holds:
+    post: { summary: Place PSE Komdigi / BSSN / Court Legal Hold preventing retention & DSAR deletion (Step-Up MFA), responses: { "201": { description: Legal Hold placed } } }
+
+  /v1/admin/privacy/legal-holds/{id}/lift:
+    post: { summary: Lift active Legal Hold preservation order (Step-Up MFA), responses: { "200": { description: Legal Hold lifted } } }
+
+  /v1/admin/incidents:
+    post: { summary: Publish real-time maintenance or outage banner to /v1/status and customer console (admin:incidents:publish), responses: { "201": { description: Incident published } } }
+
+  /v1/admin/incidents/{id}/resolve:
+    post: { summary: Resolve active status incident and restore operational status, responses: { "200": { description: Incident resolved } } }
+
+  /v1/admin/security/passkeys:
+    get: { summary: List enrolled FIDO2 / WebAuthn hardware security passkeys (admin:security:read), responses: { "200": { description: Passkeys } } }
+    post: { summary: Enroll FIDO2 / WebAuthn hardware security passkey for admin staff (Step-Up MFA), responses: { "201": { description: Passkey enrolled } } }
+
+  /v1/admin/security/passkeys/{id}:
+    delete: { summary: Revoke enrolled hardware passkey immediately (Step-Up MFA), responses: { "200": { description: Passkey revoked } } }

@@ -290,8 +290,8 @@ Building directly onto the 20 existing permissions in [`services/go/internal/rba
 6. **[Done] Emergency Kill Switches & Feature Flags / Quota Overrides** (`KillSwitchFlagsPanel.tsx`, `/v1/admin/killswitches/*`, `/v1/admin/flags*`, `/v1/admin/quotas*`: live broadcast pause, global AWS SES failover via Four-Eyes, target MX pause, prerequisite-validated feature flags with stale `>90d` alerts, time-boxed per-tenant quota overrides).
 7. **[Done] Send-It Guard Policy Studio & Global Suppression Manager** (`GuardStudioPanel.tsx`, `/v1/admin/guard-studio/*`, `/v1/admin/suppressions`: live Guard thresholds & Go RE2 rules evaluated in `processSingleEmail` with safe `shadow` dry-run hit stream before flipping to `enforce`, plus audited global suppression delist permanently protecting `spam_trap` entries).
 
-### Wave 3 — Tier-1 Scale, External Telemetry & Regional Compliance
+### Wave 3 — Tier-1 Scale, External Telemetry & Regional Compliance (**Implemented**)
 *Brings Send-It to full SendGrid/Postmark parity plus Indonesia/SEA regulatory leadership.*
-8. **Tenant KYC & Signup Risk Scoring Queue** (automated `0–100` signup fraud scoring, document checklist, progressive `T0–T4` graduation, brand lookalike domain guard).
-9. **KumoMTA Live `kcli` Queue & Traffic Shaping Bridge** + **Google Postmaster Tools v2 & Microsoft SNDS Connectors**.
-10. **UU PDP 3×24h Breach War Room, DSAR Certificate Portal, PSE Komdigi Legal Hold & Incident Status Publisher** + **WebAuthn/Passkeys MFA**.
+8. **[Done] Tenant KYC & Signup Risk Scoring Queue** (`internal/tier1ops`, `KycVettingPanel.tsx`, `/v1/admin/kyc/*`: automated `0–100` fraud scoring, Indonesian & global brand homoglyph/Levenshtein lookalike detector, progressive `T0→T2/T3` graduation, reject & domain fingerprint ban).
+9. **[Done] KumoMTA Live Queue & Traffic Shaping Studio + Google Postmaster v2 & Microsoft SNDS Radar** (`KumoRadarPanel.tsx`, `/v1/admin/queues*`, `/v1/admin/deliverability/*`: dynamic `campaign:tenant@mx` suspend/resume/flush/drop, per-MX rate/concurrency shaping with live Lua export, Postmaster 0.3% spam ceiling & SNDS spam-trap alarms).
+10. **[Done] UU PDP 3×24h Breach War Room, DSAR SHA-256 Certificate Portal, PSE Komdigi Legal Hold, Public Status Publisher & FIDO2 Passkeys** (`PrivacyIncidentPanel.tsx`, `SecurityCenterPanel.tsx`, `/v1/admin/privacy/*`, `GET /v1/status`, `/v1/admin/security/passkeys*`, plus seeded `dpo_compliance` role & `dpo@send-it.io` persona).

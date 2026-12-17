@@ -340,6 +340,34 @@ func (m *Manager) EraseDSAR(workspaceID, contactID, actorIP string) (erasedEmail
 	return originalEmail, *c, nil
 }
 
+// EraseDSARByEmail executes UU PDP Art. 43 / GDPR Art. 17 right-to-erasure across all matching email records in a workspace.
+func (m *Manager) EraseDSARByEmail(workspaceID, email, actorIP string) int {
+	eh := hashEmail(email)
+	now := time.Now().UTC()
+	erased := 0
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.contacts {
+		if c.WorkspaceID == workspaceID && c.EmailHash == eh && c.ErasedAt == nil {
+			c.Email = "erased_" + c.ID + "@redacted.local"
+			c.FirstName = ""
+			c.LastName = ""
+			c.Attributes = nil
+			c.ConsentStatus = "erased"
+			c.ErasedAt = &now
+			c.ConsentLedger = append(c.ConsentLedger, ConsentLog{
+				Action:      "dsar_erase",
+				Source:      "admin_dpo",
+				ActorIP:     actorIP,
+				ConsentText: "UU PDP Art. 43 / GDPR Art. 17 erasure executed via DPO portal",
+				RecordedAt:  now,
+			})
+			erased++
+		}
+	}
+	return erased
+}
+
 func isBasicValidEmail(email string) bool {
 	parts := strings.Split(email, "@")
 	return len(parts) == 2 && parts[0] != "" && strings.Contains(parts[1], ".") && !strings.Contains(email, " ")

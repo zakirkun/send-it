@@ -53,6 +53,9 @@ func (s *Server) registerAdminPanelRoutes(mux *http.ServeMux) {
 
 	// Wave 2 Safety Guardrails (Maker-Checker Four-Eyes Approvals, Kill Switches, Feature Flags/Quotas, Guard Policy Studio)
 	s.registerAdminWave2Routes(mux)
+
+	// Wave 3 Tier-1 Scale & Regional Compliance (KYC Vetting, KumoMTA Queues/Postmaster/SNDS, UU PDP/DSAR/Legal Hold, Status, Passkeys)
+	s.registerAdminWave3Routes(mux)
 }
 
 // authenticateAdmin enforces signed revocable session, global admin IP allowlist,
@@ -101,12 +104,14 @@ func (s *Server) liveAdminBadges() map[string]int {
 	failedWebhooks := len(s.webhooks.ListAllDeliveries("failed", "", 200))
 	return map[string]int{
 		"domains":      domStats.PendingAdminReview,
+		"kyc":          s.tier1.PendingKYCCount(),
 		"abuse":        pendingQuarantine,
 		"guard_studio": s.opsGuard.TotalShadowHits(),
 		"mta":          degradedIPs,
 		"killswitches": s.opsGuard.ActiveKillSwitchCount(),
 		"approvals":    s.opsGuard.PendingApprovalCount(),
 		"trace":        failedWebhooks,
+		"privacy":      s.tier1.ActiveBreachCount() + len(s.tier1.ListIncidents(true)),
 		"security":     activeSess,
 	}
 }
@@ -216,6 +221,9 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"active_killswitches": s.opsGuard.ActiveKillSwitchCount(),
 		"pending_approvals":   s.opsGuard.PendingApprovalCount(),
 		"guard_shadow_hits":   s.opsGuard.TotalShadowHits(),
+		"pending_kyc":         s.tier1.PendingKYCCount(),
+		"active_breaches":     s.tier1.ActiveBreachCount(),
+		"active_incidents":    len(s.tier1.ListIncidents(true)),
 		"pending_quarantine":  len(s.store.ListAllQuarantine("pending_review")),
 		"total_messages":      s.store.TotalRecordCount(),
 		"failed_webhooks_dlq": len(s.webhooks.ListAllDeliveries("failed", "", 200)),

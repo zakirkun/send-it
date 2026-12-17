@@ -29,6 +29,7 @@ import (
 	"github.com/send-it/sendit-core/internal/rbac"
 	"github.com/send-it/sendit-core/internal/relay"
 	"github.com/send-it/sendit-core/internal/store"
+	"github.com/send-it/sendit-core/internal/tier1ops"
 	"github.com/send-it/sendit-core/internal/tracking"
 	"github.com/send-it/sendit-core/internal/verifier"
 	"github.com/send-it/sendit-core/internal/webhooks"
@@ -57,6 +58,7 @@ type Server struct {
 	rbac             *rbac.Engine
 	adminSec         *adminsec.Manager
 	opsGuard         *opsguard.Manager
+	tier1            *tier1ops.Manager
 	aiAdjudicatorURL string
 	publicBaseURL    string
 	logger           *slog.Logger
@@ -130,6 +132,7 @@ func NewServer(
 		rbac:             rbac.NewEngine(),
 		adminSec:         adminsec.NewManager(),
 		opsGuard:         opsguard.NewManager(),
+		tier1:            tier1ops.NewManager(),
 		aiAdjudicatorURL: strings.TrimRight(os.Getenv("AI_ADJUDICATOR_URL"), "/"),
 		publicBaseURL:    publicBase,
 		logger:           logger,
@@ -139,6 +142,7 @@ func NewServer(
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /v1/status", s.handlePublicStatus)
 
 	// Email & Guard APIs
 	mux.HandleFunc("POST /v1/emails", s.handleSendEmail)

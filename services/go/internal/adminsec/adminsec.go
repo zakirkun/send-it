@@ -74,6 +74,18 @@ type ImpersonationRecord struct {
 	CreatedAt       time.Time `json:"created_at"`
 }
 
+// PasskeyCredential models a registered FIDO2 / WebAuthn hardware security key (YubiKey / Touch ID).
+type PasskeyCredential struct {
+	ID          string    `json:"id"`
+	AdminEmail  string    `json:"admin_email"`
+	Label       string    `json:"label"` // e.g. "YubiKey 5C NFC" or "MacBook Touch ID"
+	AAGUID      string    `json:"aaguid"`
+	Transports  []string  `json:"transports"` // usb | nfc | internal
+	Fingerprint string    `json:"public_key_fingerprint"`
+	Revoked     bool      `json:"revoked"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 type Manager struct {
 	mu             sync.RWMutex
 	signingSecret  []byte
@@ -81,6 +93,7 @@ type Manager struct {
 	sessions       map[string]*Session   // keyed by Session ID
 	policy         SecurityPolicy
 	impersonations []ImpersonationRecord
+	passkeys       map[string]*PasskeyCredential
 	nowFn          func() time.Time
 }
 
@@ -93,6 +106,7 @@ func NewManager() *Manager {
 		signingSecret: []byte(secret),
 		users:         make(map[string]*AdminUser),
 		sessions:      make(map[string]*Session),
+		passkeys:      make(map[string]*PasskeyCredential),
 		policy: SecurityPolicy{
 			RequireMFAForLogin:    true,
 			RequireStepUpMFA:      true,
@@ -111,7 +125,9 @@ func (m *Manager) seedDefaultAdmins() {
 	_, _ = m.createInternal("adm_super", "superadmin@send-it.io", "Zakir (Super Admin)", "SendItAdmin#2026", []string{"role_super_admin"}, nil, "JBSWY3DPEHPK3PXP")
 	_, _ = m.createInternal("adm_trust", "trust@send-it.io", "Ayu (Trust & Safety Lead)", "SendItTrust#2026", []string{"role_trust_safety"}, nil, "KRUGS4ZANFZSAYJA")
 	_, _ = m.createInternal("adm_mta", "deliverability@send-it.io", "Raka (Deliverability Ops)", "SendItMta#2026", []string{"role_deliverability"}, nil, "MZXW6YTBOI6WQZLJ")
+	_, _ = m.createInternal("adm_dpo", "dpo@send-it.io", "Sinta (DPO / UU PDP Legal)", "SendItDpo#2026", []string{"role_dpo_compliance"}, []string{"admin:mta:manage", "admin:billing:manage"}, "ONSWG4TFOQQHO33S")
 	_, _ = m.createInternal("adm_support", "support@send-it.io", "Nadia (Support L1)", "SendItSupport#2026", []string{"role_support_ro"}, nil, "NBSWY3DPEB3W64TM")
+	_, _ = m.RegisterPasskey("superadmin@send-it.io", "YubiKey 5C NFC (Primary)", []string{"usb", "nfc"})
 }
 
 func (m *Manager) createInternal(id, email, name, password string, roles, denies []string, totpSecret string) (AdminUser, error) {
@@ -456,6 +472,53 @@ func (m *Manager) ListImpersonations() []ImpersonationRecord {
 	out := make([]ImpersonationRecord, len(m.impersonations))
 	copy(out, m.impersonations)
 	return out
+}
+
+// --- FIDO2 / WebAuthn Passkey Registry ---
+
+func (m *Manager) RegisterPasskey(adminEmail, label string, transports []string) (PasskeyCredential, error) {
+	if strings.TrimSpace(adminEmail) == "" || strings.TrimSpace(label) == "" {
+		return PasskeyCredential{}, errors.New("admin_email and passkey label are required")
+	}
+	if len(transports) == 0 {
+		transports = []string{"usb", "internal"}
+	}
+	pk := &PasskeyCredential{
+		ID:          "pk_" + randomHex(8),
+		AdminEmail:  strings.ToLower(strings.TrimSpace(adminEmail)),
+		Label:       strings.TrimSpace(label),
+		AAGUID:      "cb69481e-8ff7-4039-93ec-0a2729a154a8",
+		Transports:  transports,
+		Fingerprint: "sha256:" + randomHex(16),
+		Revoked:     false,
+		CreatedAt:   m.nowFn().UTC(),
+	}
+	m.mu.Lock()
+	m.passkeys[pk.ID] = pk
+	m.mu.Unlock()
+	return *pk, nil
+}
+
+func (m *Manager) ListPasskeys() []PasskeyCredential {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]PasskeyCredential, 0, len(m.passkeys))
+	for _, pk := range m.passkeys {
+		out = append(out, *pk)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+func (m *Manager) RevokePasskey(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pk, ok := m.passkeys[strings.TrimSpace(id)]
+	if !ok {
+		return false
+	}
+	pk.Revoked = true
+	return true
 }
 
 func (m *Manager) signSessionToken(sessionID string) string {
