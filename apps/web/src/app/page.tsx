@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { AgencyInboundTab } from "@/components/AgencyInboundTab";
 import { BroadcastsTab } from "@/components/BroadcastsTab";
@@ -229,6 +230,12 @@ export default function ConsolePage() {
             <option value="sk_test_dev_sendit_001">Workspace T2 (Standard)</option>
             <option value="sk_live_dev_sendit_t0">Workspace T0 (Sandbox)</option>
           </select>
+          <Link
+            href="/admin"
+            className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 font-mono text-xs text-amber-300 transition hover:bg-amber-500/25"
+          >
+            Internal Admin →
+          </Link>
         </div>
       </header>
 

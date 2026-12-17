@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/send-it/sendit-core/internal/adminsec"
 	"github.com/send-it/sendit-core/internal/audiences"
 	"github.com/send-it/sendit-core/internal/auth"
 	"github.com/send-it/sendit-core/internal/automations"
@@ -24,6 +25,7 @@ import (
 	"github.com/send-it/sendit-core/internal/inbound"
 	"github.com/send-it/sendit-core/internal/ippools"
 	"github.com/send-it/sendit-core/internal/ratelimit"
+	"github.com/send-it/sendit-core/internal/rbac"
 	"github.com/send-it/sendit-core/internal/relay"
 	"github.com/send-it/sendit-core/internal/store"
 	"github.com/send-it/sendit-core/internal/tracking"
@@ -33,27 +35,29 @@ import (
 )
 
 type Server struct {
-	auth            *auth.Store
-	guard           guardclient.Evaluator
-	store           *store.MemoryStore
-	mailer          *relay.Mailer
-	limiter         *ratelimit.GCRALimiter
-	domains         *domains.Manager
-	webhooks        *webhooks.Dispatcher
-	verifier        *verifier.Engine
-	audiences       *audiences.Manager
-	campaigns       *campaigns.Manager
-	tracking        *tracking.Signer
-	billing         *billing.Manager
-	ipPools         *ippools.Manager
-	deliverability  *deliverability.Watchdog
-	workspaces      *workspaces.Manager
-	inbound         *inbound.Store
-	automations     *automations.Manager
-	enterprise      *enterprise.Manager
+	auth             *auth.Store
+	guard            guardclient.Evaluator
+	store            *store.MemoryStore
+	mailer           *relay.Mailer
+	limiter          *ratelimit.GCRALimiter
+	domains          *domains.Manager
+	webhooks         *webhooks.Dispatcher
+	verifier         *verifier.Engine
+	audiences        *audiences.Manager
+	campaigns        *campaigns.Manager
+	tracking         *tracking.Signer
+	billing          *billing.Manager
+	ipPools          *ippools.Manager
+	deliverability   *deliverability.Watchdog
+	workspaces       *workspaces.Manager
+	inbound          *inbound.Store
+	automations      *automations.Manager
+	enterprise       *enterprise.Manager
+	rbac             *rbac.Engine
+	adminSec         *adminsec.Manager
 	aiAdjudicatorURL string
-	publicBaseURL   string
-	logger          *slog.Logger
+	publicBaseURL    string
+	logger           *slog.Logger
 }
 
 type sendEmailRequest struct {
@@ -121,6 +125,8 @@ func NewServer(
 		inbound:          inbound.NewStore(),
 		automations:      automations.NewManager(),
 		enterprise:       enterprise.NewManager(),
+		rbac:             rbac.NewEngine(),
+		adminSec:         adminsec.NewManager(),
 		aiAdjudicatorURL: strings.TrimRight(os.Getenv("AI_ADJUDICATOR_URL"), "/"),
 		publicBaseURL:    publicBase,
 		logger:           logger,
@@ -174,6 +180,9 @@ func (s *Server) Routes() http.Handler {
 
 	// Phase 4: Drip Automations, Immutable Hash-Chained Audit Log, SSO/SAML, Residency/BYOIP, Coretax e-Faktur & AI Adjudicator
 	s.registerPhase4Routes(mux)
+
+	// Internal Admin Panel: Real Dynamic RBAC, Server-Driven Menus (SDUI), TOTP MFA, Step-Up Auth, Sessions & JIT Impersonation
+	s.registerAdminPanelRoutes(mux)
 
 	return withCORS(mux)
 }
@@ -867,6 +876,7 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Auth-Required-Action, X-RateLimit-Limit, X-RateLimit-Remaining, X-SendIt-Trust-Tier")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

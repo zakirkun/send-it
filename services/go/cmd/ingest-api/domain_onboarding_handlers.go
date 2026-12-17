@@ -182,9 +182,27 @@ func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Admin Domain Onboarding & Trust Ops Handlers ---
+// Accepts either a real Admin Session Token (evaluated via Dynamic RBAC + Step-Up MFA)
+// or a legacy scoped API key with `admin:domains` scope.
+
+func (s *Server) authenticateDomainAdmin(w http.ResponseWriter, r *http.Request, rbacPerm string, requireStepUp bool) (string, bool) {
+	hdr := r.Header.Get("Authorization")
+	if strings.HasPrefix(strings.TrimPrefix(hdr, "Bearer "), "admtok_") {
+		adm, _, ok := s.authenticateAdmin(w, r, rbacPerm, requireStepUp)
+		if !ok {
+			return "", false
+		}
+		return adm.Email, true
+	}
+	p, ok := s.authenticate(w, r, "admin:domains")
+	if !ok {
+		return "", false
+	}
+	return p.KeyPrefix, true
+}
 
 func (s *Server) handleAdminListDomains(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authenticate(w, r, "admin:domains"); !ok {
+	if _, ok := s.authenticateDomainAdmin(w, r, "admin:domains:read", false); !ok {
 		return
 	}
 	statusFilter := r.URL.Query().Get("status")
@@ -198,14 +216,14 @@ func (s *Server) handleAdminListDomains(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminDomainStats(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authenticate(w, r, "admin:domains"); !ok {
+	if _, ok := s.authenticateDomainAdmin(w, r, "admin:domains:read", false); !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.domains.AdminStats())
 }
 
 func (s *Server) handleAdminOverrideDNS(w http.ResponseWriter, r *http.Request) {
-	admin, ok := s.authenticate(w, r, "admin:domains")
+	actor, ok := s.authenticateDomainAdmin(w, r, "admin:domains:approve", true)
 	if !ok {
 		return
 	}
@@ -217,29 +235,30 @@ func (s *Server) handleAdminOverrideDNS(w http.ResponseWriter, r *http.Request) 
 		req.Note = "Manual DNS verification override by platform admin"
 	}
 
-	dom, err := s.domains.AdminOverrideDNS(r.PathValue("id"), admin.KeyPrefix, req.Note)
+	dom, err := s.domains.AdminOverrideDNS(r.PathValue("id"), actor, req.Note)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 		return
 	}
-	s.enterprise.AppendAudit(dom.WorkspaceID, admin.KeyPrefix, "admin.domain_dns_override", dom.DomainName, req.Note)
+	s.enterprise.AppendAudit(dom.WorkspaceID, actor, "admin.domain_dns_override", dom.DomainName, req.Note)
+	s.enterprise.AppendAudit(platformAdminAuditScope, actor, "admin.domain_dns_override", dom.DomainName, req.Note)
 	writeJSON(w, http.StatusOK, dom)
 }
 
 func (s *Server) handleAdminApproveDomain(w http.ResponseWriter, r *http.Request) {
-	admin, ok := s.authenticate(w, r, "admin:domains")
+	actor, ok := s.authenticateDomainAdmin(w, r, "admin:domains:approve", false)
 	if !ok {
 		return
 	}
 	var req struct {
-		AssignedPool         string `json:"assigned_pool"`
-		ReviewNotes          string `json:"review_notes"`
-		PromoteTrustToT1     bool   `json:"promote_trust_to_t1"`
+		AssignedPool     string `json:"assigned_pool"`
+		ReviewNotes      string `json:"review_notes"`
+		PromoteTrustToT1 bool   `json:"promote_trust_to_t1"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
 	dom, err := s.domains.AdminApprove(r.PathValue("id"), domains.AdminApproveRequest{
-		AdminActor:   admin.KeyPrefix,
+		AdminActor:   actor,
 		AssignedPool: req.AssignedPool,
 		ReviewNotes:  req.ReviewNotes,
 	})
@@ -254,7 +273,8 @@ func (s *Server) handleAdminApproveDomain(w http.ResponseWriter, r *http.Request
 		promotedTrust = tp
 	}
 
-	s.enterprise.AppendAudit(dom.WorkspaceID, admin.KeyPrefix, "admin.domain_approved", dom.DomainName, "Pool="+dom.AssignedPool)
+	s.enterprise.AppendAudit(dom.WorkspaceID, actor, "admin.domain_approved", dom.DomainName, "Pool="+dom.AssignedPool)
+	s.enterprise.AppendAudit(platformAdminAuditScope, actor, "admin.domain_approved", dom.DomainName, "Workspace="+dom.WorkspaceID+" Pool="+dom.AssignedPool)
 	s.webhooks.Emit(dom.WorkspaceID, "domain.approved", map[string]any{
 		"domain_id":     dom.ID,
 		"domain_name":   dom.DomainName,
@@ -267,7 +287,7 @@ func (s *Server) handleAdminApproveDomain(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleAdminRejectDomain(w http.ResponseWriter, r *http.Request) {
-	admin, ok := s.authenticate(w, r, "admin:domains")
+	actor, ok := s.authenticateDomainAdmin(w, r, "admin:domains:approve", false)
 	if !ok {
 		return
 	}
@@ -278,12 +298,13 @@ func (s *Server) handleAdminRejectDomain(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed JSON body.")
 		return
 	}
-	dom, err := s.domains.AdminReject(r.PathValue("id"), admin.KeyPrefix, req.Reason)
+	dom, err := s.domains.AdminReject(r.PathValue("id"), actor, req.Reason)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "domain_error", err.Error())
 		return
 	}
-	s.enterprise.AppendAudit(dom.WorkspaceID, admin.KeyPrefix, "admin.domain_rejected", dom.DomainName, req.Reason)
+	s.enterprise.AppendAudit(dom.WorkspaceID, actor, "admin.domain_rejected", dom.DomainName, req.Reason)
+	s.enterprise.AppendAudit(platformAdminAuditScope, actor, "admin.domain_rejected", dom.DomainName, req.Reason)
 	s.webhooks.Emit(dom.WorkspaceID, "domain.rejected", map[string]any{
 		"domain_id":   dom.ID,
 		"domain_name": dom.DomainName,
@@ -293,7 +314,7 @@ func (s *Server) handleAdminRejectDomain(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAdminSuspendDomain(w http.ResponseWriter, r *http.Request) {
-	admin, ok := s.authenticate(w, r, "admin:domains")
+	actor, ok := s.authenticateDomainAdmin(w, r, "admin:domains:suspend", true)
 	if !ok {
 		return
 	}
@@ -302,12 +323,13 @@ func (s *Server) handleAdminSuspendDomain(w http.ResponseWriter, r *http.Request
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	dom, err := s.domains.AdminSuspend(r.PathValue("id"), admin.KeyPrefix, req.Reason)
+	dom, err := s.domains.AdminSuspend(r.PathValue("id"), actor, req.Reason)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 		return
 	}
-	s.enterprise.AppendAudit(dom.WorkspaceID, admin.KeyPrefix, "admin.domain_suspended", dom.DomainName, dom.RejectionReason)
+	s.enterprise.AppendAudit(dom.WorkspaceID, actor, "admin.domain_suspended", dom.DomainName, dom.RejectionReason)
+	s.enterprise.AppendAudit(platformAdminAuditScope, actor, "admin.domain_suspended", dom.DomainName, dom.RejectionReason)
 	s.webhooks.Emit(dom.WorkspaceID, "domain.suspended", map[string]any{
 		"domain_id":   dom.ID,
 		"domain_name": dom.DomainName,

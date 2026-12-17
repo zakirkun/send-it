@@ -447,3 +447,66 @@ paths:
 
   /v1/quarantine/{id}/adjudicate:
     post: { summary: Run async bilingual EN+ID AI/LLM quarantine adjudication via Python FastAPI service or fallback, responses: { "200": { description: AI adjudication recommendation } } }
+
+  /v1/admin/auth/login:
+    post:
+      summary: Internal staff login with PBKDF2 password + RFC 6238 TOTP MFA returning signed revocable session and SDUI menus
+      security: []
+      responses: { "200": { description: Session token, resolved permissions, and dynamic navigation } }
+
+  /v1/admin/auth/step-up:
+    post: { summary: Re-verify fresh 6-digit TOTP code to unlock sensitive Step-Up MFA operations, responses: { "200": { description: Step-Up MFA refreshed } } }
+
+  /v1/admin/auth/logout:
+    post: { summary: Revoke active internal admin session immediately, responses: { "200": { description: Session revoked } } }
+
+  /v1/admin/me/navigation:
+    get: { summary: Compile live Server-Driven Menu tree (SDUI) and effective permissions for authenticated admin, responses: { "200": { description: Dynamic menu tree } } }
+
+  /v1/admin/overview:
+    get: { summary: Executive internal operations KPIs (admin:overview:read), responses: { "200": { description: Platform KPIs } } }
+
+  /v1/admin/rbac/permissions:
+    get: { summary: List canonical granular admin permission definitions, responses: { "200": { description: Permission catalog } } }
+
+  /v1/admin/rbac/roles:
+    get: { summary: List dynamic RBAC roles, responses: { "200": { description: Roles } } }
+    post: { summary: Create custom dynamic RBAC role (admin:rbac:manage + Step-Up MFA), responses: { "201": { description: Role created } } }
+
+  /v1/admin/rbac/roles/{id}:
+    put: { summary: Update role permissions dynamically at runtime (Step-Up MFA), responses: { "200": { description: Role updated } } }
+    delete: { summary: Delete custom non-system role (Step-Up MFA), responses: { "200": { description: Role deleted } } }
+
+  /v1/admin/rbac/users:
+    get: { summary: List internal admin accounts, roles, and explicit deny overrides, responses: { "200": { description: Admin users } } }
+    post: { summary: Provision new internal admin with PBKDF2 password + TOTP secret (Step-Up MFA), responses: { "201": { description: Admin created } } }
+
+  /v1/admin/rbac/users/{id}:
+    put: { summary: Update admin role assignments, explicit deny overrides, or disable account + revoke sessions (Step-Up MFA), responses: { "200": { description: Admin updated } } }
+
+  /v1/admin/menus:
+    get: { summary: List full dynamic menu registry (admin:rbac:read), responses: { "200": { description: All menus } } }
+    post: { summary: Create or update a server-driven menu item bound to an RBAC permission (Step-Up MFA), responses: { "200": { description: Menu saved } } }
+
+  /v1/admin/menus/{id}:
+    put: { summary: Update dynamic menu order, label, permission, or enabled flag (Step-Up MFA), responses: { "200": { description: Menu updated } } }
+    delete: { summary: Delete dynamic menu item (Step-Up MFA), responses: { "200": { description: Menu deleted } } }
+
+  /v1/admin/security/sessions:
+    get: { summary: List active and revoked internal admin sessions, responses: { "200": { description: Sessions } } }
+
+  /v1/admin/security/sessions/{id}:
+    delete: { summary: Force-revoke an internal admin session immediately (Step-Up MFA), responses: { "200": { description: Session revoked } } }
+
+  /v1/admin/security/policy:
+    get: { summary: Get global admin MFA, Step-Up window, and IP CIDR allowlist policy, responses: { "200": { description: Security policy } } }
+    put: { summary: Update global admin security & IP CIDR policy (Step-Up MFA), responses: { "200": { description: Policy updated } } }
+
+  /v1/admin/tenants/{workspace_id}/impersonate:
+    post: { summary: Issue 15-minute JIT tenant impersonation token with mandatory ticket/reason & dual SHA-256 audit log (Step-Up MFA), responses: { "201": { description: Impersonation token issued } } }
+
+  /v1/admin/audit-logs:
+    get: { summary: Inspect platform-wide SHA-256 hash-chained internal admin audit log, responses: { "200": { description: Platform audit log } } }
+
+  /v1/admin/audit-logs/verify:
+    get: { summary: Verify SHA-256 cryptographic integrity of platform internal admin audit chain, responses: { "200": { description: Verification proof } } }
