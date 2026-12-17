@@ -44,10 +44,11 @@ send-it/
 │   └── kumomta/init.lua            # Hybrid KumoMTA + AWS SES / Dev Mailpit routing policy
 ├── services/
 │   ├── rust/guard-engine/          # Rust 4-Layer Guard Engine (:8081)
+│   ├── python/ai-adjudicator/      # Python FastAPI Async LLM Quarantine Adjudicator (:8082)
 │   └── go/
-│       ├── cmd/ingest-api/         # Go REST API (:8080) — /v1/emails, /v1/guard/check, /v1/logs
+│       ├── cmd/ingest-api/         # Go REST API (:8080) — Phases 0-4 Complete (v1.0 Enterprise)
 │       ├── cmd/smtp-ingress/       # Go SMTP Relay (:587 STARTTLS / :465 SMTPS / :2525)
-│       └── internal/               # auth, dkim (2048-bit RSA-SHA256), relay (kumomta|sendmail|direct_mx), guardclient, dnsaudit, store
+│       └── internal/               # auth, dkim, relay, ratelimit, domains, webhooks, verifier, audiences, campaigns, tracking, billing, ippools, deliverability, workspaces, inbound, automations, enterprise
 ├── apps/web/                       # Next.js 15 + React 19 Send-It Console (:3000)
 ├── sdks/
 │   ├── typescript/                 # Official @send-it/sdk (zero-dep Fetch + HMAC-SHA256 webhook helper)

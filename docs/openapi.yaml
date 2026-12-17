@@ -355,3 +355,36 @@ paths:
 
   /v1/inbound/messages:
     get: { summary: List recently parsed inbound messages, responses: { "200": { description: Inbound messages } } }
+
+  /v1/automations:
+    get: { summary: List event-triggered drip automation workflows, responses: { "200": { description: Workflows } } }
+    post: { summary: Create multi-step drip workflow (send_email & delay nodes), responses: { "201": { description: Workflow created } } }
+
+  /v1/automations/events:
+    post: { summary: Fire custom application event to trigger matching drip workflows, responses: { "202": { description: Triggered runs } } }
+
+  /v1/automations/runs:
+    get: { summary: List recent workflow run histories and scheduled drip steps, responses: { "200": { description: Runs } } }
+
+  /v1/enterprise/audit-logs:
+    get: { summary: List SHA-256 hash-chained ISO 27001 / SOC 2 compliance audit trail, responses: { "200": { description: Audit log chain } } }
+
+  /v1/enterprise/audit-logs/verify:
+    get: { summary: Cryptographically verify SHA-256 integrity of entire workspace audit chain, responses: { "200": { description: Chain integrity proof } } }
+
+  /v1/enterprise/sso:
+    get: { summary: Get SAML 2.0 / OIDC SSO configuration, responses: { "200": { description: SSO config } } }
+    put: { summary: Configure Okta / Google Workspace / Entra ID SAML 2.0 SSO & SCIM token, responses: { "200": { description: SSO saved } } }
+
+  /v1/enterprise/residency:
+    get: { summary: Get workspace multi-region data residency & BYOIP prefixes, responses: { "200": { description: Residency config } } }
+    put: { summary: Pin primary data residency region (ap-southeast-3, ap-southeast-1, eu-central-1, us-east-1), responses: { "200": { description: Residency updated } } }
+
+  /v1/enterprise/byoip:
+    post: { summary: Register Bring-Your-Own-IPv4 BGP prefix (/22-/24) and ASN, responses: { "201": { description: BYOIP registered } } }
+
+  /v1/billing/efaktur:
+    post: { summary: Generate Indonesia Coretax e-Faktur export (PMK 131/2024 Kode 04, DPP Nilai Lain 11/12, 11% effective PPN), responses: { "200": { description: e-Faktur payload and CSV row } } }
+
+  /v1/quarantine/{id}/adjudicate:
+    post: { summary: Run async bilingual EN+ID AI/LLM quarantine adjudication via Python FastAPI service or fallback, responses: { "200": { description: AI adjudication recommendation } } }

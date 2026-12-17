@@ -567,3 +567,105 @@ export const parseInboundMIME = (apiKey: string, rawMime: string) =>
     method: "POST",
     body: JSON.stringify({ raw_mime: rawMime }),
   });
+
+// Phase 4: Drip Automations & Enterprise Compliance
+export interface AutomationWorkflow {
+  id: string;
+  name: string;
+  trigger_event: string;
+  active: boolean;
+  run_count: number;
+  steps: Array<{ order: number; type: string; delay_minutes?: number; subject?: string }>;
+}
+
+export interface AuditEntry {
+  sequence: number;
+  actor: string;
+  action: string;
+  resource: string;
+  detail: string;
+  entry_hash: string;
+  timestamp: string;
+}
+
+export interface ResidencyConfig {
+  primary_region: string;
+  compliance_regime: string;
+  zero_retention_otps: boolean;
+  byoip_prefixes: Array<{ id: string; cidr: string; asn: number; region: string; rpki_status: string }>;
+}
+
+export interface CoreTaxEFaktur {
+  invoice_number: string;
+  buyer_npwp_16: string;
+  buyer_name: string;
+  kode_transaksi: string;
+  harga_jual_idr: number;
+  dpp_nilai_lain_idr: number;
+  tarif_ppn_pct: number;
+  ppn_terutang_idr: number;
+  grand_total_idr: number;
+  coretax_csv_row: string;
+}
+
+export const listAutomations = (apiKey: string) =>
+  reqJSON<{ items: AutomationWorkflow[] }>("/v1/automations", apiKey);
+export const createAutomation = (
+  apiKey: string,
+  payload: {
+    name: string;
+    trigger_event: string;
+    steps: Array<{ type: string; delay_minutes?: number; from?: string; subject?: string; text_body?: string }>;
+  }
+) =>
+  reqJSON<AutomationWorkflow>("/v1/automations", apiKey, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+export const triggerAutomationEvent = (
+  apiKey: string,
+  event: string,
+  recipient: string,
+  properties: Record<string, string>
+) =>
+  reqJSON<{ triggered_runs: number }>("/v1/automations/events", apiKey, {
+    method: "POST",
+    body: JSON.stringify({ event, recipient, properties }),
+  });
+
+export const fetchAuditLogs = (apiKey: string) =>
+  reqJSON<{ chain_valid: boolean; count: number; items: AuditEntry[] }>("/v1/enterprise/audit-logs", apiKey);
+export const configureSSO = (
+  apiKey: string,
+  payload: { provider: string; entity_id: string; sso_url: string; enforce_sso: boolean; scim_enabled: boolean }
+) =>
+  reqJSON<{ sso: Record<string, unknown>; scim_token: string }>("/v1/enterprise/sso", apiKey, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+export const fetchResidency = (apiKey: string) =>
+  reqJSON<ResidencyConfig>("/v1/enterprise/residency", apiKey);
+export const updateResidency = (apiKey: string, primaryRegion: string, zeroRetentionOTPs: boolean) =>
+  reqJSON<ResidencyConfig>("/v1/enterprise/residency", apiKey, {
+    method: "PUT",
+    body: JSON.stringify({ primary_region: primaryRegion, zero_retention_otps: zeroRetentionOTPs }),
+  });
+export const registerBYOIP = (apiKey: string, cidr: string, asn: number, region: string) =>
+  reqJSON<Record<string, unknown>>("/v1/enterprise/byoip", apiKey, {
+    method: "POST",
+    body: JSON.stringify({ cidr, asn, region }),
+  });
+export const generateEFaktur = (
+  apiKey: string,
+  buyerNPWP: string,
+  buyerName: string,
+  hargaJualIDR: number
+) =>
+  reqJSON<CoreTaxEFaktur>("/v1/billing/efaktur", apiKey, {
+    method: "POST",
+    body: JSON.stringify({
+      buyer_npwp: buyerNPWP,
+      buyer_name: buyerName,
+      harga_jual_idr: hargaJualIDR,
+    }),
+  });

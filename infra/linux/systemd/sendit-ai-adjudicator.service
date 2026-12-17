@@ -1,0 +1,21 @@
+[Unit]
+Description=Send-It Async AI/LLM Quarantine Adjudicator (Python FastAPI)
+After=network-online.target sendit-guard-engine.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sendit
+Group=sendit
+WorkingDirectory=/opt/send-it/ai-adjudicator
+EnvironmentFile=/etc/send-it/send-it.env
+ExecStart=/opt/send-it/ai-adjudicator/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8082
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -5,6 +5,7 @@ import { AgencyInboundTab } from "@/components/AgencyInboundTab";
 import { BroadcastsTab } from "@/components/BroadcastsTab";
 import { DeliverabilityTab } from "@/components/DeliverabilityTab";
 import { DomainsTab } from "@/components/DomainsTab";
+import { EnterpriseTab } from "@/components/EnterpriseTab";
 import { GuardOpsTab } from "@/components/GuardOpsTab";
 import { VerifierBillingTab } from "@/components/VerifierBillingTab";
 import { WebhooksKeysTab } from "@/components/WebhooksKeysTab";
@@ -63,6 +64,7 @@ type TabKey =
   | "guard_ops"
   | "verifier_billing"
   | "agency_inbound"
+  | "enterprise"
   | "webhooks_keys";
 
 export default function ConsolePage() {
@@ -183,6 +185,7 @@ export default function ConsolePage() {
     { id: "guard_ops", label: "Quarantine & Guard" },
     { id: "verifier_billing", label: "Verifier & Billing" },
     { id: "agency_inbound", label: "Agency & Inbound" },
+    { id: "enterprise", label: "Automations & Enterprise" },
     { id: "webhooks_keys", label: "Webhooks & Keys" },
   ];
 
@@ -196,7 +199,7 @@ export default function ConsolePage() {
             </span>
             <h1 className="text-xl font-semibold tracking-tight text-zinc-100">Send-It Console</h1>
             <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-xs text-emerald-300">
-              Phase 3 Growth
+              v1.0 Enterprise
             </span>
           </div>
           <p className="mt-1.5 text-sm text-zinc-400">
@@ -253,6 +256,7 @@ export default function ConsolePage() {
       {activeTab === "guard_ops" && <GuardOpsTab apiKey={apiKey} />}
       {activeTab === "verifier_billing" && <VerifierBillingTab apiKey={apiKey} />}
       {activeTab === "agency_inbound" && <AgencyInboundTab apiKey={apiKey} />}
+      {activeTab === "enterprise" && <EnterpriseTab apiKey={apiKey} />}
       {activeTab === "webhooks_keys" && <WebhooksKeysTab apiKey={apiKey} />}
 
       {activeTab === "sandbox" && (

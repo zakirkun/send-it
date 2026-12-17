@@ -13,11 +13,13 @@ import (
 
 	"github.com/send-it/sendit-core/internal/audiences"
 	"github.com/send-it/sendit-core/internal/auth"
+	"github.com/send-it/sendit-core/internal/automations"
 	"github.com/send-it/sendit-core/internal/billing"
 	"github.com/send-it/sendit-core/internal/campaigns"
 	"github.com/send-it/sendit-core/internal/deliverability"
 	"github.com/send-it/sendit-core/internal/dnsaudit"
 	"github.com/send-it/sendit-core/internal/domains"
+	"github.com/send-it/sendit-core/internal/enterprise"
 	"github.com/send-it/sendit-core/internal/guardclient"
 	"github.com/send-it/sendit-core/internal/inbound"
 	"github.com/send-it/sendit-core/internal/ippools"
@@ -31,24 +33,27 @@ import (
 )
 
 type Server struct {
-	auth           *auth.Store
-	guard          guardclient.Evaluator
-	store          *store.MemoryStore
-	mailer         *relay.Mailer
-	limiter        *ratelimit.GCRALimiter
-	domains        *domains.Manager
-	webhooks       *webhooks.Dispatcher
-	verifier       *verifier.Engine
-	audiences      *audiences.Manager
-	campaigns      *campaigns.Manager
-	tracking       *tracking.Signer
-	billing        *billing.Manager
-	ipPools        *ippools.Manager
-	deliverability *deliverability.Watchdog
-	workspaces     *workspaces.Manager
-	inbound        *inbound.Store
-	publicBaseURL  string
-	logger         *slog.Logger
+	auth            *auth.Store
+	guard           guardclient.Evaluator
+	store           *store.MemoryStore
+	mailer          *relay.Mailer
+	limiter         *ratelimit.GCRALimiter
+	domains         *domains.Manager
+	webhooks        *webhooks.Dispatcher
+	verifier        *verifier.Engine
+	audiences       *audiences.Manager
+	campaigns       *campaigns.Manager
+	tracking        *tracking.Signer
+	billing         *billing.Manager
+	ipPools         *ippools.Manager
+	deliverability  *deliverability.Watchdog
+	workspaces      *workspaces.Manager
+	inbound         *inbound.Store
+	automations     *automations.Manager
+	enterprise      *enterprise.Manager
+	aiAdjudicatorURL string
+	publicBaseURL   string
+	logger          *slog.Logger
 }
 
 type sendEmailRequest struct {
@@ -98,24 +103,27 @@ func NewServer(
 		publicBase = "http://localhost:8080"
 	}
 	return &Server{
-		auth:           authStore,
-		guard:          guard,
-		store:          memStore,
-		mailer:         mailer,
-		limiter:        ratelimit.NewGCRALimiter(),
-		domains:        domains.NewManager(),
-		webhooks:       webhooks.NewDispatcher(),
-		verifier:       verifier.NewEngine(os.Getenv("MAIL_HOSTNAME")),
-		audiences:      audiences.NewManager(),
-		campaigns:      campaigns.NewManager(),
-		tracking:       tracking.NewSigner(os.Getenv("TRACKING_HMAC_SECRET")),
-		billing:        billing.NewManager(),
-		ipPools:        ippools.NewManager(),
-		deliverability: deliverability.NewWatchdog(),
-		workspaces:     workspaces.NewManager(),
-		inbound:        inbound.NewStore(),
-		publicBaseURL:  publicBase,
-		logger:         logger,
+		auth:             authStore,
+		guard:            guard,
+		store:            memStore,
+		mailer:           mailer,
+		limiter:          ratelimit.NewGCRALimiter(),
+		domains:          domains.NewManager(),
+		webhooks:         webhooks.NewDispatcher(),
+		verifier:         verifier.NewEngine(os.Getenv("MAIL_HOSTNAME")),
+		audiences:        audiences.NewManager(),
+		campaigns:        campaigns.NewManager(),
+		tracking:         tracking.NewSigner(os.Getenv("TRACKING_HMAC_SECRET")),
+		billing:          billing.NewManager(),
+		ipPools:          ippools.NewManager(),
+		deliverability:   deliverability.NewWatchdog(),
+		workspaces:       workspaces.NewManager(),
+		inbound:          inbound.NewStore(),
+		automations:      automations.NewManager(),
+		enterprise:       enterprise.NewManager(),
+		aiAdjudicatorURL: strings.TrimRight(os.Getenv("AI_ADJUDICATOR_URL"), "/"),
+		publicBaseURL:    publicBase,
+		logger:           logger,
 	}
 }
 
@@ -167,6 +175,9 @@ func (s *Server) Routes() http.Handler {
 	// Phase 3: Dedicated IPs & Warmup, RBL/DMARC/FBL Deliverability, Segments/A-B, Agency Sub-Accounts & Inbound MIME
 	s.registerPhase3Routes(mux)
 
+	// Phase 4: Drip Automations, Immutable Hash-Chained Audit Log, SSO/SAML, Residency/BYOIP, Coretax e-Faktur & AI Adjudicator
+	s.registerPhase4Routes(mux)
+
 	return withCORS(mux)
 }
 
@@ -210,7 +221,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"service":      "ingest-api",
-		"phase":        "phase-3-deliverability-growth",
+		"phase":        "v1.0-enterprise",
 		"status":       "ok",
 		"guard_engine": guardStatus,
 		"mail_driver":  s.mailer.Driver(),
@@ -890,7 +901,7 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
