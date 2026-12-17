@@ -749,3 +749,46 @@ paths:
 
   /v1/messages/{id}/resend:
     post: { summary: 1-click resend a prior message through Send-It Guard and Native Linux MTA, responses: { "202": { description: Resent } } }
+
+  /v1/preferences-config:
+    get: { summary: Get Hosted Preference Center branding, topics, and sample signed preview token, responses: { "200": { description: Preference center config } } }
+    put: { summary: Update Hosted Preference Center branding, accent color, and bilingual topics, responses: { "200": { description: Config saved } } }
+
+  /v1/preferences/token:
+    post: { summary: Mint HMAC-SHA256 signed zero-login subscriber preference token and /preferences/{token} path, responses: { "200": { description: Signed token } } }
+
+  /v1/preferences/{token}:
+    get:
+      summary: Public zero-login subscriber preference center loader (verifies HMAC-SHA256 token)
+      security: []
+      responses: { "200": { description: Branding and subscriber topic preferences } }
+    put:
+      summary: Public zero-login preference save or RFC 8058 global unsubscribe synced to UU PDP Consent Ledger & Suppressions
+      security: []
+      responses: { "200": { description: Preferences updated } }
+
+  /v1/engagement/contacts:
+    get: { summary: List Contact 360 engagement profiles (VIP, Engaged, Slipping, Cold) and Auto-Sunset policy, responses: { "200": { description: Contact engagement list } } }
+
+  /v1/engagement/events:
+    post: { summary: Record contact engagement event (sent, opened, clicked) and recompute 0-100 score, responses: { "200": { description: Updated contact 360 profile } } }
+
+  /v1/engagement/sunset-policy:
+    put: { summary: Configure Automated Sunset Policy thresholds for dormant Cold contacts, responses: { "200": { description: Sunset policy saved } } }
+
+  /v1/engagement/sunset-run:
+    post: { summary: Run Automated Sunset sweep suppressing unengaged Cold contacts to protect inbox reputation, responses: { "200": { description: Sunsetted emails } } }
+
+  /v1/alerts:
+    get: { summary: List proactive workspace alert rules (Slack, Discord, Telegram, Webhook, Email) and delivery log, responses: { "200": { description: Alert rules and history } } }
+    post: { summary: Create proactive alert rule for bounce spikes, 0.15% complaint warnings, DNS drift, or quota thresholds, responses: { "201": { description: Alert rule created } } }
+
+  /v1/alerts/{id}:
+    put: { summary: Enable/disable or adjust threshold on workspace alert rule, responses: { "200": { description: Alert updated } } }
+    delete: { summary: Delete workspace alert rule, responses: { "200": { description: Alert deleted } } }
+
+  /v1/alerts/{id}/test:
+    post: { summary: Dispatch live HTTP webhook or simulated test alert for rule verification, responses: { "200": { description: Test alert delivery } } }
+
+  /v1/deliverability/coach:
+    get: { summary: Compute live 0-100 workspace Deliverability Health Score with bilingual EN+ID actionable fix cards, responses: { "200": { description: Deliverability Health Coach report } } }

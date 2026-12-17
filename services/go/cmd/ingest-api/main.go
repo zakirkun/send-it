@@ -32,6 +32,7 @@ import (
 	"github.com/send-it/sendit-core/internal/tier1ops"
 	"github.com/send-it/sendit-core/internal/tracking"
 	"github.com/send-it/sendit-core/internal/userdx"
+	"github.com/send-it/sendit-core/internal/userwave2"
 	"github.com/send-it/sendit-core/internal/verifier"
 	"github.com/send-it/sendit-core/internal/webhooks"
 	"github.com/send-it/sendit-core/internal/workspaces"
@@ -61,6 +62,7 @@ type Server struct {
 	opsGuard         *opsguard.Manager
 	tier1            *tier1ops.Manager
 	userDX           *userdx.Manager
+	userW2           *userwave2.Manager
 	aiAdjudicatorURL string
 	publicBaseURL    string
 	logger           *slog.Logger
@@ -142,6 +144,7 @@ func NewServer(
 		opsGuard:         opsguard.NewManager(),
 		tier1:            tier1ops.NewManager(),
 		userDX:           userdx.NewManager(os.Getenv("USER_SESSION_SECRET")),
+		userW2:           userwave2.NewManager(os.Getenv("PREFERENCE_HMAC_SECRET")),
 		aiAdjudicatorURL: strings.TrimRight(os.Getenv("AI_ADJUDICATOR_URL"), "/"),
 		publicBaseURL:    publicBase,
 		logger:           logger,
@@ -202,6 +205,9 @@ func (s *Server) Routes() http.Handler {
 
 	// Customer Console User Wave 1: Customer Auth/MFA, Team RBAC, Onboarding, Virtual Sandbox, Template Studio, Streams, Scheduling & Timeline
 	s.registerUserWave1Routes(mux)
+
+	// Customer Console User Wave 2: Hosted Preference Center, Contact 360/Engagement/Auto-Sunset, Proactive Alerts & Deliverability Coach
+	s.registerUserWave2Routes(mux)
 
 	return withCORS(mux)
 }

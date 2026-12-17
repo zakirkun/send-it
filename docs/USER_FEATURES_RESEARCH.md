@@ -232,12 +232,12 @@ flowchart TD
 3. **[Done] Versioned Email Template Studio with Localization (`id`/`en`/`ms`)** (`TemplatesTab.tsx`, `/v1/template-studio/*`: Draft/Published semantic versions, `{{variables}}` live JSON preview, 1-click rollback, and native `POST /v1/emails` rendering via `template_id` + `locale` + `variables`).
 4. **[Done] Message Streams Isolation, Native Scheduled Send (`send_at`) & Rich Activity Timeline + 1-Click Resend** (`StreamsActivityTab.tsx`, `/v1/streams`, `/v1/emails/scheduled*`, `/v1/messages/{id}*`: stream-enforced Zero-Body-Retention on `tx-otp`, 72h future scheduling with cancel/dispatch-now, per-message Guard+MTA event timeline & 1-click Resend).
 
-### User Wave 2 — Subscriber Trust, Engagement, Alerts & Deliverability Coach
+### User Wave 2 — Subscriber Trust, Engagement, Alerts & Deliverability Coach (**Implemented**)
 *Drives customer retention, protects shared IP reputation, and prevents silent delivery failures.*
-5. **Hosted Branded Preference Center & Unsubscribe Page** (`/preferences/[token]` topic toggles, frequency digest, 30-day pause, synced to UU PDP/GDPR Consent Ledger).
-6. **Contact 360° Timeline, Engagement Scoring (`0–100`) & Automated Sunset Policy**.
-7. **Workspace Proactive Alert Rules** (Slack / Discord / Webhook / Email triggers for bounce spikes, 0.15% complaint warnings, DNS drift, and quota 80% alerts + Test Alert).
-8. **Deliverability Health Coach (`0–100` Fix-It Advisor) & Live Multi-Language SDK Code Generator**.
+5. **[Done] Hosted Branded Preference Center & Unsubscribe Page** (`apps/web/src/app/preferences/[token]/page.tsx`, `/v1/preferences/*`: zero-login HMAC-SHA256 signed links, bilingual EN/ID topic toggles, Weekly Digest & 30-day pause, RFC 8058 global opt-out synced straight to UU PDP Consent Ledger & Suppression store).
+6. **[Done] Contact 360° Timeline, Engagement Scoring (`0–100`) & Automated Sunset Policy** (`EngagementPrefsTab.tsx`, `/v1/engagement/*`: VIP/Engaged/Slipping/Cold tiers, live event scoring, 1-click Auto-Sunset sweep suppressing dormant Cold contacts).
+7. **[Done] Workspace Proactive Alert Rules** (`CoachAlertsSdkTab.tsx`, `/v1/alerts*`: Slack/Discord/Telegram/Webhook/Email rules for bounce spikes, 0.15% complaint warnings, DNS drift, and quota exhaustion + live Test Alert dispatch).
+8. **[Done] Deliverability Health Coach (`0–100` Fix-It Advisor) & Live Multi-Language SDK Code Generator** (`GET /v1/deliverability/coach`, `CoachAlertsSdkTab.tsx`: composite 0–100 score + bilingual EN/ID fix cards + live `cURL`/`TypeScript`/`Go`/`Python`/`PHP`/`SMTP` generator).
 
 ### User Wave 3 — Power Marketers, Self-Serve FinOps & AI Agent Readiness
 *Completes full Brevo/SendGrid/Mailtrap commercial readiness.*

@@ -4,8 +4,10 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { AgencyInboundTab } from "@/components/AgencyInboundTab";
 import { BroadcastsTab } from "@/components/BroadcastsTab";
+import { CoachAlertsSdkTab } from "@/components/CoachAlertsSdkTab";
 import { DeliverabilityTab } from "@/components/DeliverabilityTab";
 import { DomainsTab } from "@/components/DomainsTab";
+import { EngagementPrefsTab } from "@/components/EngagementPrefsTab";
 import { EnterpriseTab } from "@/components/EnterpriseTab";
 import { GuardOpsTab } from "@/components/GuardOpsTab";
 import { SandboxInboxTab } from "@/components/SandboxInboxTab";
@@ -66,6 +68,8 @@ type TabKey =
   | "sandbox_inbox"
   | "templates"
   | "streams_activity"
+  | "engagement_prefs"
+  | "coach_alerts"
   | "team_onboarding"
   | "broadcasts"
   | "deliverability"
@@ -204,6 +208,8 @@ export default function ConsolePage() {
     { id: "sandbox_inbox", label: "Sandbox Inbox" },
     { id: "templates", label: "Template Studio" },
     { id: "streams_activity", label: "Streams & Schedule" },
+    { id: "engagement_prefs", label: "Contacts 360 & Prefs" },
+    { id: "coach_alerts", label: "Health Coach & SDK" },
     { id: "team_onboarding", label: "Team & Account" },
     { id: "broadcasts", label: "Broadcasts" },
     { id: "deliverability", label: "Deliverability & IPs" },
@@ -307,6 +313,10 @@ export default function ConsolePage() {
       {activeTab === "sandbox_inbox" && <SandboxInboxTab apiKey={apiKey} onActivityChange={() => void refreshStatus()} />}
       {activeTab === "templates" && <TemplatesTab apiKey={apiKey} />}
       {activeTab === "streams_activity" && <StreamsActivityTab apiKey={apiKey} />}
+      {activeTab === "engagement_prefs" && <EngagementPrefsTab apiKey={apiKey} />}
+      {activeTab === "coach_alerts" && (
+        <CoachAlertsSdkTab apiKey={apiKey} onJumpTab={(t) => setActiveTab(t as TabKey)} />
+      )}
       {activeTab === "team_onboarding" && (
         <TeamOnboardingTab
           apiKey={apiKey}
