@@ -31,6 +31,7 @@ import (
 	"github.com/send-it/sendit-core/internal/store"
 	"github.com/send-it/sendit-core/internal/tier1ops"
 	"github.com/send-it/sendit-core/internal/tracking"
+	"github.com/send-it/sendit-core/internal/userdx"
 	"github.com/send-it/sendit-core/internal/verifier"
 	"github.com/send-it/sendit-core/internal/webhooks"
 	"github.com/send-it/sendit-core/internal/workspaces"
@@ -59,24 +60,31 @@ type Server struct {
 	adminSec         *adminsec.Manager
 	opsGuard         *opsguard.Manager
 	tier1            *tier1ops.Manager
+	userDX           *userdx.Manager
 	aiAdjudicatorURL string
 	publicBaseURL    string
 	logger           *slog.Logger
 }
 
 type sendEmailRequest struct {
-	Stream      string                       `json:"stream"`
-	From        string                       `json:"from"`
-	To          []string                     `json:"to"`
-	Subject     string                       `json:"subject"`
-	HTML        string                       `json:"html"`
-	Text        string                       `json:"text"`
-	Headers     map[string]string            `json:"headers"`
-	Tags        map[string]string            `json:"tags"`
-	Attachments []guardclient.AttachmentMeta `json:"attachments"`
-	Options     struct {
+	Stream          string                       `json:"stream"`
+	From            string                       `json:"from"`
+	To              []string                     `json:"to"`
+	Subject         string                       `json:"subject"`
+	HTML            string                       `json:"html"`
+	Text            string                       `json:"text"`
+	TemplateID      string                       `json:"template_id,omitempty"`
+	TemplateVersion int                          `json:"template_version,omitempty"`
+	Locale          string                       `json:"locale,omitempty"`
+	Variables       map[string]any               `json:"variables,omitempty"`
+	SendAt          string                       `json:"send_at,omitempty"`
+	Headers         map[string]string            `json:"headers"`
+	Tags            map[string]string            `json:"tags"`
+	Attachments     []guardclient.AttachmentMeta `json:"attachments"`
+	Options         struct {
 		ZeroBodyRetention bool   `json:"zero_body_retention"`
 		GuardMode         string `json:"guard_mode"`
+		Sandbox           bool   `json:"sandbox"`
 	} `json:"options"`
 }
 
@@ -133,6 +141,7 @@ func NewServer(
 		adminSec:         adminsec.NewManager(),
 		opsGuard:         opsguard.NewManager(),
 		tier1:            tier1ops.NewManager(),
+		userDX:           userdx.NewManager(os.Getenv("USER_SESSION_SECRET")),
 		aiAdjudicatorURL: strings.TrimRight(os.Getenv("AI_ADJUDICATOR_URL"), "/"),
 		publicBaseURL:    publicBase,
 		logger:           logger,
@@ -191,13 +200,35 @@ func (s *Server) Routes() http.Handler {
 	// Internal Admin Panel: Real Dynamic RBAC, Server-Driven Menus (SDUI), TOTP MFA, Step-Up Auth, Sessions & JIT Impersonation
 	s.registerAdminPanelRoutes(mux)
 
+	// Customer Console User Wave 1: Customer Auth/MFA, Team RBAC, Onboarding, Virtual Sandbox, Template Studio, Streams, Scheduling & Timeline
+	s.registerUserWave1Routes(mux)
+
 	return withCORS(mux)
 }
 
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, requiredScope string) (auth.Principal, bool) {
-	principal, ok := s.auth.VerifyBearer(r.Header.Get("Authorization"))
+	authHeader := r.Header.Get("Authorization")
+	// Support Customer Portal Sessions (usrsess_...) seamlessly alongside API keys (sk_...)
+	if sess, ok := s.userDX.ValidateSession(authHeader); ok {
+		principal := auth.Principal{
+			WorkspaceID: sess.WorkspaceID,
+			TrustTier:   "T2",
+			KeyPrefix:   "user:" + sess.Email,
+			Scopes:      sess.Scopes,
+		}
+		if requiredScope != "" && !principal.HasScope(requiredScope) {
+			writeError(w, http.StatusForbidden, "insufficient_scope", "Workspace role '"+sess.Role+"' lacks required permission: "+requiredScope)
+			return auth.Principal{}, false
+		}
+		tp := s.store.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
+		principal.TrustTier = tp.TrustTier
+		w.Header().Set("X-SendIt-Trust-Tier", principal.TrustTier)
+		return principal, true
+	}
+
+	principal, ok := s.auth.VerifyBearer(authHeader)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing Bearer API key.")
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing Bearer API key or customer session.")
 		return auth.Principal{}, false
 	}
 	if !principal.AllowsRemoteAddr(r.RemoteAddr) {
@@ -273,8 +304,8 @@ func (s *Server) handleSendEmail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed JSON request body.")
 		return
 	}
-	if strings.TrimSpace(req.From) == "" || len(req.To) == 0 || strings.TrimSpace(req.Subject) == "" {
-		writeError(w, http.StatusBadRequest, "invalid_payload", "Fields 'from', 'to', and 'subject' are required.")
+	if strings.TrimSpace(req.From) == "" || len(req.To) == 0 || (strings.TrimSpace(req.Subject) == "" && strings.TrimSpace(req.TemplateID) == "") {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "Fields 'from', 'to', and either 'subject' or 'template_id' are required.")
 		return
 	}
 
@@ -354,6 +385,128 @@ func (s *Server) processSingleEmail(ctx context.Context, principal auth.Principa
 	if req.Stream == "" {
 		req.Stream = "tx-default"
 	}
+
+	// User Wave 1: Apply isolated Message Stream policies (e.g., ZeroBodyRetention on tx-otp)
+	streamType := "transactional"
+	if stCfg, ok := s.userDX.GetStream(principal.WorkspaceID, req.Stream); ok {
+		streamType = stCfg.StreamType
+		if stCfg.ZeroBodyRetention {
+			req.Options.ZeroBodyRetention = true
+		}
+	} else if strings.HasPrefix(strings.ToLower(req.Stream), "mkt") || strings.Contains(strings.ToLower(req.Stream), "broadcast") {
+		streamType = "broadcast"
+	}
+
+	// User Wave 1: Render Versioned Multi-Locale Template when template_id is supplied
+	var renderedMeta map[string]any
+	if strings.TrimSpace(req.TemplateID) != "" {
+		rendered, err := s.userDX.RenderTemplate(principal.WorkspaceID, req.TemplateID, req.Locale, req.TemplateVersion, req.Variables)
+		if err != nil {
+			return map[string]any{
+				"error": map[string]any{
+					"code":    "template_render_error",
+					"message": err.Error(),
+				},
+			}, http.StatusBadRequest, nil
+		}
+		if strings.TrimSpace(req.Subject) == "" {
+			req.Subject = rendered.Subject
+		}
+		req.HTML = rendered.HTMLBody
+		req.Text = rendered.TextBody
+		renderedMeta = map[string]any{
+			"template_id": rendered.TemplateID,
+			"version":     rendered.Version,
+			"locale":      rendered.LocaleUsed,
+		}
+	}
+
+	// User Wave 1: Native Scheduled Send (send_at RFC 3339 future timestamp up to 72h)
+	if strings.TrimSpace(req.SendAt) != "" {
+		sendAt, err := time.Parse(time.RFC3339, strings.TrimSpace(req.SendAt))
+		if err != nil {
+			return map[string]any{
+				"error": map[string]any{
+					"code":    "invalid_send_at",
+					"message": "send_at must be a valid RFC3339 timestamp (e.g. 2026-12-20T09:00:00Z).",
+				},
+			}, http.StatusBadRequest, nil
+		}
+		sch, err := s.userDX.ScheduleEmail(userdx.ScheduledEmail{
+			WorkspaceID: principal.WorkspaceID,
+			Stream:      req.Stream,
+			From:        req.From,
+			To:          req.To,
+			Subject:     req.Subject,
+			HTML:        req.HTML,
+			Text:        req.Text,
+			TemplateID:  req.TemplateID,
+			Locale:      req.Locale,
+			Variables:   req.Variables,
+			SendAt:      sendAt,
+		})
+		if err != nil {
+			return map[string]any{
+				"error": map[string]any{
+					"code":    "schedule_error",
+					"message": err.Error(),
+				},
+			}, http.StatusBadRequest, nil
+		}
+		return map[string]any{
+			"id":           sch.ID,
+			"scheduled_id": sch.ID,
+			"status":       "scheduled",
+			"stream":       sch.Stream,
+			"send_at":      sch.SendAt.Format(time.RFC3339),
+			"template":     renderedMeta,
+		}, http.StatusAccepted, nil
+	}
+
+	// User Wave 1: Virtual Email Testing Sandbox / Catch-All Inbox (safe dev capture, zero real egress)
+	if req.Options.Sandbox || strings.HasPrefix(strings.ToLower(req.Stream), "sandbox") {
+		verdict, _ := s.guard.Evaluate(ctx, guardclient.EvaluateRequest{
+			WorkspaceID: principal.WorkspaceID,
+			TrustTier:   principal.TrustTier,
+			StreamType:  streamType,
+			GuardMode:   req.Options.GuardMode,
+			From:        req.From,
+			To:          req.To,
+			Subject:     req.Subject,
+			HTML:        req.HTML,
+			Text:        req.Text,
+			Headers:     req.Headers,
+			Attachments: req.Attachments,
+			DryRun:      true,
+		})
+		captured := s.userDX.CaptureSandbox(userdx.SandboxMessage{
+			WorkspaceID:  principal.WorkspaceID,
+			Stream:       req.Stream,
+			From:         req.From,
+			To:           req.To,
+			Subject:      req.Subject,
+			HTMLBody:     req.HTML,
+			TextBody:     req.Text,
+			Headers:      req.Headers,
+			GuardVerdict: verdict.Verdict,
+			GuardGrade:   verdict.Grade,
+			SpamScore:    verdict.SpamScore,
+			AIPhishScore: verdict.AIPhishScore,
+		})
+		return map[string]any{
+			"id":            captured.ID,
+			"sandbox_id":    captured.ID,
+			"status":        "sandbox_captured",
+			"stream":        captured.Stream,
+			"html_bytes":    captured.HTMLBytes,
+			"gmail_clipped": captured.GmailClipped,
+			"links":         captured.Links,
+			"guard":         verdict,
+			"template":      renderedMeta,
+			"created_at":    captured.CreatedAt.Format(time.RFC3339Nano),
+		}, http.StatusAccepted, nil
+	}
+
 	// Domain Onboarding Sending Gate: block sends from suspended/rejected domains (and unapproved domains when ENFORCE_DOMAIN_APPROVAL=true)
 	if senderDom := extractSenderDomain(req.From); senderDom != "" {
 		if dom, exists := s.domains.GetByDomainName(principal.WorkspaceID, senderDom); exists {
@@ -376,10 +529,6 @@ func (s *Server) processSingleEmail(ctx context.Context, principal auth.Principa
 				}, http.StatusForbidden, nil
 			}
 		}
-	}
-	streamType := "transactional"
-	if strings.HasPrefix(strings.ToLower(req.Stream), "mkt") || strings.Contains(strings.ToLower(req.Stream), "broadcast") {
-		streamType = "broadcast"
 	}
 
 	// Wave 2 SRE Emergency Kill Switch Gate (sub-second live traffic brake & global SES failover)
@@ -466,6 +615,29 @@ func (s *Server) processSingleEmail(ctx context.Context, principal auth.Principa
 		ZeroBodyRetention: req.Options.ZeroBodyRetention,
 		CreatedAt:         now,
 	}, idemKey)
+
+	// User Wave 1: Record Rich Activity Timeline (redacts preview automatically when ZeroBodyRetention is true)
+	s.userDX.RecordActivity(userdx.MessageActivity{
+		MessageID:         msgID,
+		WorkspaceID:       principal.WorkspaceID,
+		Stream:            req.Stream,
+		From:              req.From,
+		To:                req.To,
+		Subject:           req.Subject,
+		HTMLPreview:       req.HTML,
+		TextPreview:       req.Text,
+		ZeroBodyRetention: req.Options.ZeroBodyRetention,
+		DeliveryBackend:   backend,
+		GuardVerdict:      verdict.Verdict,
+		SpamScore:         verdict.SpamScore,
+		Status:            status,
+		Timeline: []userdx.ActivityEvent{
+			{Stage: "accepted", Detail: "Accepted on stream " + req.Stream + " via " + principal.KeyPrefix, Timestamp: now},
+			{Stage: "guard_evaluated", Detail: "Verdict=" + verdict.Verdict + " Grade=" + verdict.Grade, Timestamp: now},
+			{Stage: "routed_" + status, Detail: "Backend=" + backend, Timestamp: now},
+		},
+		CreatedAt: now,
+	})
 
 	switch verdict.Verdict {
 	case "block":

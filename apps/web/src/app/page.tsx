@@ -8,6 +8,10 @@ import { DeliverabilityTab } from "@/components/DeliverabilityTab";
 import { DomainsTab } from "@/components/DomainsTab";
 import { EnterpriseTab } from "@/components/EnterpriseTab";
 import { GuardOpsTab } from "@/components/GuardOpsTab";
+import { SandboxInboxTab } from "@/components/SandboxInboxTab";
+import { StreamsActivityTab } from "@/components/StreamsActivityTab";
+import { TeamOnboardingTab } from "@/components/TeamOnboardingTab";
+import { TemplatesTab } from "@/components/TemplatesTab";
 import { VerifierBillingTab } from "@/components/VerifierBillingTab";
 import { WebhooksKeysTab } from "@/components/WebhooksKeysTab";
 import {
@@ -59,6 +63,10 @@ const PRESETS = {
 
 type TabKey =
   | "sandbox"
+  | "sandbox_inbox"
+  | "templates"
+  | "streams_activity"
+  | "team_onboarding"
   | "broadcasts"
   | "deliverability"
   | "domains"
@@ -93,6 +101,7 @@ export default function ConsolePage() {
   const [logs, setLogs] = useState<MessageLogItem[]>([]);
   const [trustTier, setTrustTier] = useState("T2");
   const [trustScore, setTrustScore] = useState<number | null>(null);
+  const [sessionLabel, setSessionLabel] = useState<string | null>(null);
   const [statusBanners, setStatusBanners] = useState<Array<{ id: string; title: string; message: string; severity: string }>>([]);
 
   const refreshStatus = useCallback(async () => {
@@ -192,6 +201,10 @@ export default function ConsolePage() {
 
   const tabs: Array<{ id: TabKey; label: string }> = [
     { id: "sandbox", label: "Guard & Send" },
+    { id: "sandbox_inbox", label: "Sandbox Inbox" },
+    { id: "templates", label: "Template Studio" },
+    { id: "streams_activity", label: "Streams & Schedule" },
+    { id: "team_onboarding", label: "Team & Account" },
     { id: "broadcasts", label: "Broadcasts" },
     { id: "deliverability", label: "Deliverability & IPs" },
     { id: "domains", label: "Domains & DKIM" },
@@ -251,10 +264,16 @@ export default function ConsolePage() {
             </span>
           </div>
           <select
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
+            value={sessionLabel ? "__session__" : apiKey}
+            onChange={(e) => {
+              if (e.target.value !== "__session__") {
+                setSessionLabel(null);
+                setApiKey(e.target.value);
+              }
+            }}
             className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-200 focus:border-emerald-500 focus:outline-none"
           >
+            {sessionLabel && <option value="__session__">{sessionLabel}</option>}
             <option value="sk_test_dev_sendit_001">Workspace T2 (Standard)</option>
             <option value="sk_live_dev_sendit_t0">Workspace T0 (Sandbox)</option>
           </select>
@@ -285,6 +304,18 @@ export default function ConsolePage() {
         ))}
       </nav>
 
+      {activeTab === "sandbox_inbox" && <SandboxInboxTab apiKey={apiKey} onActivityChange={() => void refreshStatus()} />}
+      {activeTab === "templates" && <TemplatesTab apiKey={apiKey} />}
+      {activeTab === "streams_activity" && <StreamsActivityTab apiKey={apiKey} />}
+      {activeTab === "team_onboarding" && (
+        <TeamOnboardingTab
+          apiKey={apiKey}
+          onSessionTokenChange={(tok, usr) => {
+            setApiKey(tok);
+            setSessionLabel(usr ? `User: ${usr.email} (${usr.role})` : null);
+          }}
+        />
+      )}
       {activeTab === "broadcasts" && <BroadcastsTab apiKey={apiKey} />}
       {activeTab === "deliverability" && <DeliverabilityTab apiKey={apiKey} />}
       {activeTab === "domains" && <DomainsTab apiKey={apiKey} />}

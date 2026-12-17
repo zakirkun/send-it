@@ -680,3 +680,72 @@ paths:
 
   /v1/admin/security/passkeys/{id}:
     delete: { summary: Revoke enrolled hardware passkey immediately (Step-Up MFA), responses: { "200": { description: Passkey revoked } } }
+
+  /v1/user/auth/register:
+    post:
+      summary: Self-serve customer account & workspace registration returning signed customer portal session token (usrsess_*)
+      security: []
+      responses: { "201": { description: Registered account, session token, and onboarding checklist } }
+
+  /v1/user/auth/login:
+    post:
+      summary: Customer portal login (PBKDF2 password + optional RFC 6238 TOTP MFA) returning signed session token
+      security: []
+      responses: { "200": { description: Session token and user profile } }
+
+  /v1/user/auth/mfa/enable:
+    post: { summary: Enable RFC 6238 TOTP MFA for authenticated customer account, responses: { "200": { description: TOTP secret and otpauth URI } } }
+
+  /v1/user/onboarding:
+    get: { summary: Get live 4-step guided first-email onboarding checklist progress for workspace, responses: { "200": { description: Onboarding progress } } }
+
+  /v1/user/team:
+    get: { summary: List workspace team members and Customer Workspace RBAC role scopes, responses: { "200": { description: Team members } } }
+
+  /v1/user/team/invite:
+    post: { summary: Invite teammate to workspace with role (owner, admin, developer, marketer, billing, readonly), responses: { "201": { description: Teammate invited } } }
+
+  /v1/user/team/{id}/role:
+    put: { summary: Update workspace teammate RBAC role, responses: { "200": { description: Role updated } } }
+
+  /v1/user/team/{id}:
+    delete: { summary: Remove non-owner teammate from workspace, responses: { "200": { description: Teammate removed } } }
+
+  /v1/sandbox/messages:
+    get: { summary: Query Virtual Email Testing Sandbox / Catch-All Inbox (filter by recipient 'to' or 'q' for CI/CD OTP assertions), responses: { "200": { description: Captured sandbox messages } } }
+    delete: { summary: Clear all messages in workspace Virtual Sandbox Inbox, responses: { "200": { description: Sandbox cleared } } }
+
+  /v1/sandbox/messages/{id}:
+    delete: { summary: Delete single captured message from Virtual Sandbox Inbox, responses: { "200": { description: Sandbox message deleted } } }
+
+  /v1/template-studio:
+    get: { summary: List versioned multi-locale email templates in workspace, responses: { "200": { description: Studio templates } } }
+    post: { summary: Create versioned multi-locale email template (draft or published), responses: { "201": { description: Template created } } }
+
+  /v1/template-studio/{id}/versions:
+    post: { summary: Add new draft or published version to an existing template, responses: { "200": { description: Version saved } } }
+
+  /v1/template-studio/{id}/rollback:
+    post: { summary: 1-click rollback template to any prior version (publishes restored version), responses: { "200": { description: Template rolled back } } }
+
+  /v1/template-studio/{id}/render:
+    post: { summary: Live-render template with mock JSON variables, locale fallback, byte size & Gmail 102KB clip detection, responses: { "200": { description: Rendered preview } } }
+
+  /v1/streams:
+    get: { summary: List isolated Message Streams (tx-default, tx-otp, mkt-default, custom), responses: { "200": { description: Message streams } } }
+    post: { summary: Create or update isolated Message Stream with tracking & Zero-Body-Retention settings, responses: { "200": { description: Stream saved } } }
+
+  /v1/emails/scheduled:
+    get: { summary: List future-dated scheduled emails (send_at up to 72h), responses: { "200": { description: Scheduled emails } } }
+
+  /v1/emails/scheduled/{id}:
+    delete: { summary: Cancel a pending scheduled email prior to dispatch, responses: { "200": { description: Cancelled } } }
+
+  /v1/emails/scheduled/{id}/dispatch-now:
+    post: { summary: Dispatch a pending scheduled email immediately, responses: { "202": { description: Dispatched } } }
+
+  /v1/messages/{id}:
+    get: { summary: Inspect 45-day Rich Activity Timeline & safe body preview (redacted when Zero-Body-Retention active), responses: { "200": { description: Message activity timeline } } }
+
+  /v1/messages/{id}/resend:
+    post: { summary: 1-click resend a prior message through Send-It Guard and Native Linux MTA, responses: { "202": { description: Resent } } }
