@@ -71,20 +71,57 @@ export interface DNSRecord {
   type: string;
   host: string;
   value: string;
+  required: boolean;
   verified: boolean;
+  hint?: string;
+}
+
+export interface DomainOnboardingEvent {
+  action: string;
+  actor: string;
+  note?: string;
+  timestamp: string;
 }
 
 export interface SendingDomain {
   id: string;
+  workspace_id: string;
   domain_name: string;
+  stream_purpose: string;
+  use_case_notes?: string;
+  dkim_selector: string;
+  verification_token: string;
+  ownership_verified: boolean;
   spf_status: string;
   dkim_status: string;
   dmarc_status: string;
+  dmarc_policy?: string;
   mx_valid: boolean;
   is_verified: boolean;
+  checklist_progress_pct: number;
+  onboarding_status:
+    | "draft_dns_pending"
+    | "dns_verified_pending_admin"
+    | "approved_live"
+    | "rejected"
+    | "suspended";
+  assigned_pool: string;
+  reviewed_by?: string;
+  review_notes?: string;
+  rejection_reason?: string;
   records: DNSRecord[];
+  history?: DomainOnboardingEvent[];
   last_dns_check_at?: string;
   created_at: string;
+}
+
+export interface AdminDomainStats {
+  total: number;
+  draft_dns_pending: number;
+  dns_verified_pending_admin: number;
+  approved_live: number;
+  rejected: number;
+  suspended: number;
 }
 
 export interface QuarantineItem {
@@ -228,17 +265,65 @@ export function fetchLogs(apiKey: string) {
   }>("/v1/logs", apiKey);
 }
 
-// Domains
+// Domains & User/Admin Onboarding
 export const listDomains = (apiKey: string) => reqJSON<{ items: SendingDomain[] }>("/v1/domains", apiKey);
-export const createDomain = (apiKey: string, domainName: string) =>
+export const createDomain = (
+  apiKey: string,
+  payload: {
+    domain_name: string;
+    stream_purpose: string;
+    use_case_notes: string;
+    custom_selector?: string;
+  }
+) =>
   reqJSON<SendingDomain>("/v1/domains", apiKey, {
     method: "POST",
-    body: JSON.stringify({ domain_name: domainName }),
+    body: JSON.stringify(payload),
   });
 export const verifyDomain = (apiKey: string, id: string) =>
   reqJSON<SendingDomain>(`/v1/domains/${id}/verify`, apiKey, { method: "POST" });
+export const submitDomainReview = (apiKey: string, id: string, useCaseNotes: string) =>
+  reqJSON<SendingDomain>(`/v1/domains/${id}/submit-review`, apiKey, {
+    method: "POST",
+    body: JSON.stringify({ use_case_notes: useCaseNotes }),
+  });
+export const sendDomainTestEmail = (apiKey: string, id: string, to: string) =>
+  reqJSON<Record<string, unknown>>(`/v1/domains/${id}/test-send`, apiKey, {
+    method: "POST",
+    body: JSON.stringify({ to }),
+  });
 export const deleteDomain = (apiKey: string, id: string) =>
   reqJSON<{ deleted: boolean }>(`/v1/domains/${id}`, apiKey, { method: "DELETE" });
+
+export const adminListDomains = (apiKey: string, statusFilter = "all") =>
+  reqJSON<{ stats: AdminDomainStats; items: SendingDomain[] }>(
+    `/v1/admin/domains?status=${encodeURIComponent(statusFilter)}`,
+    apiKey
+  );
+export const adminOverrideDNS = (apiKey: string, id: string, note: string) =>
+  reqJSON<SendingDomain>(`/v1/admin/domains/${id}/override-dns`, apiKey, {
+    method: "POST",
+    body: JSON.stringify({ note }),
+  });
+export const adminApproveDomain = (
+  apiKey: string,
+  id: string,
+  payload: { assigned_pool: string; review_notes: string; promote_trust_to_t1: boolean }
+) =>
+  reqJSON<{ domain: SendingDomain }>(`/v1/admin/domains/${id}/approve`, apiKey, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+export const adminRejectDomain = (apiKey: string, id: string, reason: string) =>
+  reqJSON<SendingDomain>(`/v1/admin/domains/${id}/reject`, apiKey, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+export const adminSuspendDomain = (apiKey: string, id: string, reason: string) =>
+  reqJSON<SendingDomain>(`/v1/admin/domains/${id}/suspend`, apiKey, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
 
 // Trust, Quarantine & Suppressions
 export const fetchTrust = (apiKey: string) =>

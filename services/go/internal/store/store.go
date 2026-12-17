@@ -391,6 +391,21 @@ func (s *MemoryStore) UnfreezeWorkspace(workspaceID, defaultTier string) TrustPr
 	return *tp
 }
 
+// PromoteTrustTier upgrades a workspace (e.g. T0 Sandbox -> T1 Probation upon Admin domain approval).
+func (s *MemoryStore) PromoteTrustTier(workspaceID, defaultTier, targetTier string) TrustProfile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tp := s.ensureTrustLocked(workspaceID, defaultTier)
+	targetScore := initialScoreForTier(targetTier)
+	if targetScore > tp.TrustScore {
+		tp.TrustScore = targetScore
+		tp.TrustTier = tierForScore(tp.TrustScore)
+		tp.UpdatedAt = time.Now().UTC()
+		s.saveSnapshotLocked()
+	}
+	return *tp
+}
+
 func (s *MemoryStore) saveSnapshotLocked() {
 	if s.persistPath == "" {
 		return

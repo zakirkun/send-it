@@ -156,24 +156,83 @@ paths:
 
   /v1/domains:
     get:
-      summary: List verified and pending sending domains
+      summary: List workspace domains and onboarding progress
       responses:
         "200": { description: Domains list }
     post:
-      summary: Register sending domain and generate 2048-bit RSA DKIM (s1 & s2) DNS records
+      summary: Start user domain onboarding (blocks freemail, generates ownership TXT + 2048-bit RSA DKIM s1/s2 + 6 DNS records)
       responses:
-        "201": { description: Domain created with 5 DNS setup records }
+        "201": { description: Domain onboarding created in draft_dns_pending }
+
+  /v1/domains/{id}:
+    get:
+      summary: Get full domain onboarding status, DNS checklist, and audit history
+      responses:
+        "200": { description: Domain details }
+    delete:
+      summary: Delete a sending domain
+      responses:
+        "200": { description: Domain deleted }
 
   /v1/domains/{id}/verify:
     post:
-      summary: Run live DNS verification (SPF, DKIM s1, DMARC, MX)
+      summary: Run live DNS verification (Ownership TXT, DKIM s1, Return-Path CNAME/SPF, DMARC, Tracking CNAME)
       parameters:
         - name: id
           in: path
           required: true
           schema: { type: string }
       responses:
-        "200": { description: Updated domain DNS verification status }
+        "200": { description: Updated domain DNS verification progress and status }
+
+  /v1/domains/{id}/submit-review:
+    post:
+      summary: Submit (or resubmit after rejection) a user domain for Admin Trust & Safety review
+      responses:
+        "200": { description: Submitted for admin review }
+
+  /v1/domains/{id}/test-send:
+    post:
+      summary: Send a live 1-click verification email once domain status is approved_live
+      responses:
+        "202": { description: Test email queued }
+        "403": { description: Domain not yet approved_live }
+
+  /v1/admin/domains:
+    get:
+      summary: Admin cross-workspace domain onboarding queue (requires admin:domains scope)
+      responses:
+        "200": { description: Global domains list and onboarding stats }
+
+  /v1/admin/domains/stats:
+    get:
+      summary: Admin KPI counts by onboarding status
+      responses:
+        "200": { description: Onboarding KPI counts }
+
+  /v1/admin/domains/{id}/override-dns:
+    post:
+      summary: Admin manual DNS verification override (audit-logged in SHA-256 chain)
+      responses:
+        "200": { description: DNS overridden }
+
+  /v1/admin/domains/{id}/approve:
+    post:
+      summary: Admin approve domain for live sending, assign KumoMTA/SES egress pool, and optionally promote workspace T0 -> T1
+      responses:
+        "200": { description: Domain approved_live }
+
+  /v1/admin/domains/{id}/reject:
+    post:
+      summary: Admin reject domain onboarding with mandatory actionable reason
+      responses:
+        "200": { description: Domain rejected }
+
+  /v1/admin/domains/{id}/suspend:
+    post:
+      summary: Admin kill-switch suspending an active domain and blocking outbound sends immediately
+      responses:
+        "200": { description: Domain suspended }
 
   /v1/webhooks:
     get:

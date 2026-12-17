@@ -151,11 +151,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/suppressions", s.handleAddSuppression)
 	mux.HandleFunc("DELETE /v1/suppressions/{email}", s.handleRemoveSuppression)
 
-	// Domain & DKIM Wizard APIs
-	mux.HandleFunc("GET /v1/domains", s.handleListDomains)
-	mux.HandleFunc("POST /v1/domains", s.handleCreateDomain)
-	mux.HandleFunc("POST /v1/domains/{id}/verify", s.handleVerifyDomain)
-	mux.HandleFunc("DELETE /v1/domains/{id}", s.handleDeleteDomain)
+	// Domain Onboarding & DKIM Wizard APIs (User + Admin)
+	s.registerDomainOnboardingRoutes(mux)
 
 	// Signed Webhooks APIs
 	mux.HandleFunc("GET /v1/webhooks", s.handleListWebhooks)
@@ -340,6 +337,29 @@ func (s *Server) handleBatchSend(w http.ResponseWriter, r *http.Request) {
 func (s *Server) processSingleEmail(ctx context.Context, principal auth.Principal, req sendEmailRequest, idemKey string) (map[string]any, int, error) {
 	if req.Stream == "" {
 		req.Stream = "tx-default"
+	}
+	// Domain Onboarding Sending Gate: block sends from suspended/rejected domains (and unapproved domains when ENFORCE_DOMAIN_APPROVAL=true)
+	if senderDom := extractSenderDomain(req.From); senderDom != "" {
+		if dom, exists := s.domains.GetByDomainName(principal.WorkspaceID, senderDom); exists {
+			if dom.OnboardingStatus == domains.StatusSuspended || dom.OnboardingStatus == domains.StatusRejected {
+				return map[string]any{
+					"error": map[string]any{
+						"code":              "domain_not_approved",
+						"message":           "Sending domain '" + senderDom + "' is " + dom.OnboardingStatus + ": " + dom.RejectionReason,
+						"onboarding_status": dom.OnboardingStatus,
+					},
+				}, http.StatusForbidden, nil
+			}
+			if strings.EqualFold(os.Getenv("ENFORCE_DOMAIN_APPROVAL"), "true") && dom.OnboardingStatus != domains.StatusApprovedLive {
+				return map[string]any{
+					"error": map[string]any{
+						"code":              "domain_not_approved",
+						"message":           "Sending domain '" + senderDom + "' must complete DNS verification and Admin approval before sending.",
+						"onboarding_status": dom.OnboardingStatus,
+					},
+				}, http.StatusForbidden, nil
+			}
+		}
 	}
 	streamType := "transactional"
 	if strings.HasPrefix(strings.ToLower(req.Stream), "mkt") || strings.Contains(strings.ToLower(req.Stream), "broadcast") {
@@ -718,61 +738,7 @@ func (s *Server) handleRemoveSuppression(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": true, "email": rawEmail})
 }
 
-// --- Domain & DKIM Wizard Handlers ---
-
-func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticate(w, r, "domains:manage")
-	if !ok {
-		return
-	}
-	list := s.domains.List(principal.WorkspaceID)
-	writeJSON(w, http.StatusOK, map[string]any{"count": len(list), "items": list})
-}
-
-func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticate(w, r, "domains:manage")
-	if !ok {
-		return
-	}
-	var req struct {
-		DomainName string `json:"domain_name"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed JSON body.")
-		return
-	}
-	dom, err := s.domains.Create(principal.WorkspaceID, req.DomainName)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "domain_error", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusCreated, dom)
-}
-
-func (s *Server) handleVerifyDomain(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticate(w, r, "domains:manage")
-	if !ok {
-		return
-	}
-	dom, err := s.domains.Verify(r.Context(), principal.WorkspaceID, r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, "not_found", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, dom)
-}
-
-func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticate(w, r, "domains:manage")
-	if !ok {
-		return
-	}
-	if !s.domains.Delete(principal.WorkspaceID, r.PathValue("id")) {
-		writeError(w, http.StatusNotFound, "not_found", "Domain not found.")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
-}
+// Domain Onboarding handlers live in domain_onboarding_handlers.go.
 
 // --- Webhook Handlers ---
 
