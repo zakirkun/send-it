@@ -1,0 +1,21 @@
+[Unit]
+Description=Send-It 4-Layer Anti-Fraud & Spam Guard Engine (Rust)
+After=network-online.target valkey-server.service rspamd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sendit
+Group=sendit
+EnvironmentFile=/etc/send-it/send-it.env
+ExecStart=/usr/local/bin/sendit-guard-engine
+Restart=always
+RestartSec=2
+LimitNOFILE=65535
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

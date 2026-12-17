@@ -1,0 +1,44 @@
+# Send-It Native Linux Postfix Configuration Template (/etc/postfix/main.cf)
+# Used when running with MAIL_DRIVER=sendmail (Native Linux Postfix + OpenDKIM + Rspamd)
+
+compatibility_level = 3.6
+smtpd_banner = $myhostname ESMTP Send-It Linux MTA
+biff = no
+append_dot_mydomain = no
+readme_directory = no
+
+# Server Identity (MUST match your server's Reverse DNS / PTR record!)
+myhostname = {{MAIL_HOSTNAME}}
+mydomain = {{MAIL_DOMAIN}}
+myorigin = $mydomain
+mydestination = localhost
+mynetworks = 127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128
+inet_interfaces = loopback-only
+inet_protocols = ipv4
+
+# Message & Queue Limits
+message_size_limit = 26214400
+maximal_queue_lifetime = 2d
+bounce_queue_lifetime = 2d
+default_destination_concurrency_limit = 20
+smtp_destination_rate_delay = 0s
+
+# Outbound Opportunistic TLS 1.2+ (Required by Gmail, Yahoo, Microsoft)
+smtp_tls_security_level = may
+smtp_tls_mandatory_protocols = >=TLSv1.2
+smtp_tls_protocols = >=TLSv1.2
+smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt
+smtp_tls_loglevel = 1
+smtp_tls_session_cache_database = btree:${data_directory}/smtp_scache
+
+# Inbound TLS (when certbot certs exist)
+smtpd_tls_cert_file = /etc/letsencrypt/live/{{MAIL_HOSTNAME}}/fullchain.pem
+smtpd_tls_key_file = /etc/letsencrypt/live/{{MAIL_HOSTNAME}}/privkey.pem
+smtpd_tls_security_level = may
+smtpd_tls_protocols = >=TLSv1.2
+
+# Milter Chain: OpenDKIM (8891) + Outbound Rspamd Proxy (11332)
+milter_protocol = 6
+milter_default_action = tempfail
+smtpd_milters = inet:127.0.0.1:8891, inet:127.0.0.1:11332
+non_smtpd_milters = inet:127.0.0.1:8891

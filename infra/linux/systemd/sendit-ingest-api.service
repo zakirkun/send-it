@@ -1,0 +1,22 @@
+[Unit]
+Description=Send-It Email REST Ingestion API (Go)
+After=network-online.target sendit-guard-engine.service
+Requires=sendit-guard-engine.service
+
+[Service]
+Type=simple
+User=sendit
+Group=sendit
+EnvironmentFile=/etc/send-it/send-it.env
+ExecStart=/usr/local/bin/sendit-ingest-api
+Restart=always
+RestartSec=2
+LimitNOFILE=65535
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/etc/send-it/dkim
+
+[Install]
+WantedBy=multi-user.target

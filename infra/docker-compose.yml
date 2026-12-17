@@ -1,0 +1,98 @@
+name: send-it-dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: sendit-postgres
+    environment:
+      POSTGRES_USER: sendit
+      POSTGRES_PASSWORD: sendit_dev_pass
+      POSTGRES_DB: sendit
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./migrations/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sendit -d sendit"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    container_name: sendit-clickhouse
+    environment:
+      CLICKHOUSE_DB: sendit
+      CLICKHOUSE_USER: sendit
+      CLICKHOUSE_PASSWORD: sendit_dev_pass
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    volumes:
+      - ch_data:/var/lib/clickhouse
+      - ./migrations/clickhouse:/docker-entrypoint-initdb.d:ro
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: sendit-valkey
+    command: ["valkey-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - valkey_data:/data
+
+  nats:
+    image: nats:2.10-alpine
+    container_name: sendit-nats
+    command: ["-js", "-m", "8222", "-sd", "/data"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    volumes:
+      - nats_data:/data
+
+  rspamd:
+    image: rspamd/rspamd:latest
+    container_name: sendit-rspamd
+    ports:
+      - "11333:11333" # HTTP /checkv2 worker
+      - "11334:11334" # Controller Web UI
+    volumes:
+      - ./rspamd/local.d:/etc/rspamd/local.d:ro
+    depends_on:
+      - valkey
+
+  kumomta:
+    image: ghcr.io/kumocorp/kumomta:latest
+    container_name: sendit-kumomta
+    ports:
+      - "2526:2526" # Internal SMTP injection from Send-It services
+      - "8000:8000" # KumoMTA HTTP API & Prometheus metrics
+    volumes:
+      - ./kumomta/init.lua:/opt/kumomta/etc/policy/init.lua:ro
+      - kumo_spool:/var/spool/kumomta
+    environment:
+      AWS_SES_SMTP_HOST: ${AWS_SES_SMTP_HOST:-email-smtp.ap-southeast-1.amazonaws.com}
+      AWS_SES_SMTP_PORT: ${AWS_SES_SMTP_PORT:-587}
+      AWS_SES_SMTP_USER: ${AWS_SES_SMTP_USER:-}
+      AWS_SES_SMTP_PASS: ${AWS_SES_SMTP_PASS:-}
+      DEV_SINK_HOST: mailpit
+      DEV_SINK_PORT: "1025"
+    depends_on:
+      - mailpit
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: sendit-mailpit
+    ports:
+      - "1025:1025" # Local safe SMTP sink
+      - "8025:8025" # Mailpit Web UI (http://localhost:8025)
+
+volumes:
+  pg_data:
+  ch_data:
+  valkey_data:
+  nats_data:
+  kumo_spool:
