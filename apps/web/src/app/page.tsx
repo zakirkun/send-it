@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { AgencyInboundTab } from "@/components/AgencyInboundTab";
 import { BroadcastsTab } from "@/components/BroadcastsTab";
+import { DeliverabilityTab } from "@/components/DeliverabilityTab";
 import { DomainsTab } from "@/components/DomainsTab";
 import { GuardOpsTab } from "@/components/GuardOpsTab";
 import { VerifierBillingTab } from "@/components/VerifierBillingTab";
@@ -53,7 +55,15 @@ const PRESETS = {
   },
 };
 
-type TabKey = "sandbox" | "broadcasts" | "domains" | "guard_ops" | "verifier_billing" | "webhooks_keys";
+type TabKey =
+  | "sandbox"
+  | "broadcasts"
+  | "deliverability"
+  | "domains"
+  | "guard_ops"
+  | "verifier_billing"
+  | "agency_inbound"
+  | "webhooks_keys";
 
 export default function ConsolePage() {
   const [activeTab, setActiveTab] = useState<TabKey>("sandbox");
@@ -167,10 +177,12 @@ export default function ConsolePage() {
 
   const tabs: Array<{ id: TabKey; label: string }> = [
     { id: "sandbox", label: "Guard & Send" },
-    { id: "broadcasts", label: "Broadcasts & Audiences" },
+    { id: "broadcasts", label: "Broadcasts" },
+    { id: "deliverability", label: "Deliverability & IPs" },
     { id: "domains", label: "Domains & DKIM" },
-    { id: "guard_ops", label: "Quarantine & Suppressions" },
-    { id: "verifier_billing", label: "Verifier & Billing (IDR/USD)" },
+    { id: "guard_ops", label: "Quarantine & Guard" },
+    { id: "verifier_billing", label: "Verifier & Billing" },
+    { id: "agency_inbound", label: "Agency & Inbound" },
     { id: "webhooks_keys", label: "Webhooks & Keys" },
   ];
 
@@ -184,7 +196,7 @@ export default function ConsolePage() {
             </span>
             <h1 className="text-xl font-semibold tracking-tight text-zinc-100">Send-It Console</h1>
             <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-xs text-emerald-300">
-              Phase 2 Launch
+              Phase 3 Growth
             </span>
           </div>
           <p className="mt-1.5 text-sm text-zinc-400">
@@ -236,9 +248,11 @@ export default function ConsolePage() {
       </nav>
 
       {activeTab === "broadcasts" && <BroadcastsTab apiKey={apiKey} />}
+      {activeTab === "deliverability" && <DeliverabilityTab apiKey={apiKey} />}
       {activeTab === "domains" && <DomainsTab apiKey={apiKey} />}
       {activeTab === "guard_ops" && <GuardOpsTab apiKey={apiKey} />}
       {activeTab === "verifier_billing" && <VerifierBillingTab apiKey={apiKey} />}
+      {activeTab === "agency_inbound" && <AgencyInboundTab apiKey={apiKey} />}
       {activeTab === "webhooks_keys" && <WebhooksKeysTab apiKey={apiKey} />}
 
       {activeTab === "sandbox" && (

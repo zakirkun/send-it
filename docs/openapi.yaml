@@ -305,3 +305,53 @@ paths:
       summary: Stripe HMAC-SHA256 verified billing webhook
       security: []
       responses: { "200": { description: Webhook acknowledged } }
+
+  /v1/ip-pools:
+    get: { summary: List shared and dedicated KumoMTA IP pools & warmup status, responses: { "200": { description: IP pools } } }
+
+  /v1/ip-pools/dedicated:
+    post: { summary: Provision dedicated IPv4 with automated 30-day per-ISP warmup & overflow, responses: { "201": { description: Dedicated IP provisioned } } }
+
+  /v1/ip-pools/{ip}/warmup/advance:
+    post: { summary: Advance IP warmup schedule to next progressive day (Days 1-30), responses: { "200": { description: Warmup advanced } } }
+
+  /v1/ip-pools/{ip}/drain:
+    post: { summary: Drain IP traffic immediately to AWS SES failover pool, responses: { "200": { description: IP draining } } }
+
+  /v1/ip-pools/kumomta-config:
+    get: { summary: Export dynamic egress pool weights & daily caps JSON for KumoMTA Lua TSA, responses: { "200": { description: KumoMTA policy snapshot } } }
+
+  /v1/deliverability/rbl-check:
+    post: { summary: Query major IPv4 DNSBL / domain DBL blocklists concurrently & emit guard.rbl_alert, responses: { "200": { description: RBL check report } } }
+
+  /v1/deliverability/dmarc-rua:
+    get: { summary: List parsed RFC 7489 DMARC aggregate XML reports, responses: { "200": { description: DMARC RUA reports } } }
+    post: { summary: Ingest and parse raw DMARC RUA XML report for SPF/DKIM alignment telemetry, responses: { "201": { description: Parsed DMARC summary } } }
+
+  /v1/deliverability/feedback:
+    post: { summary: Ingest RFC 3463 bounce or FBL/JMRP spam complaint (auto-suppress + 0.3% Google/Yahoo breaker), responses: { "200": { description: Feedback recorded } } }
+
+  /v1/deliverability/reputation:
+    get: { summary: Retrieve rolling bounce/complaint rates and Google/Yahoo compliance status, responses: { "200": { description: Reputation snapshot } } }
+
+  /v1/audiences/{id}/segments/evaluate:
+    post: { summary: Dynamically evaluate structured attribute & locale segment rules against an audience, responses: { "200": { description: Matched segment contacts } } }
+
+  /v1/campaigns/{id}/ab-setup:
+    post: { summary: Configure A/B split test variants on a broadcast campaign, responses: { "200": { description: A/B config saved } } }
+
+  /v1/campaigns/{id}/ab-winner:
+    post: { summary: Evaluate Variant A vs B performance and promote winner, responses: { "200": { description: Winner selected } } }
+
+  /v1/workspaces:
+    get: { summary: List isolated agency client sub-accounts, responses: { "200": { description: Sub-accounts } } }
+    post: { summary: Create isolated client sub-account with data region & daily quota cap, responses: { "201": { description: Sub-account created } } }
+
+  /v1/workspaces/{id}/issue-key:
+    post: { summary: Issue a scoped API key directly for an agency client sub-account, responses: { "201": { description: Key issued } } }
+
+  /v1/inbound/parse:
+    post: { summary: Parse raw RFC 5322/multipart inbound email, scan with Guard, and emit inbound.received webhook, responses: { "201": { description: Parsed inbound email } } }
+
+  /v1/inbound/messages:
+    get: { summary: List recently parsed inbound messages, responses: { "200": { description: Inbound messages } } }

@@ -15,32 +15,40 @@ import (
 	"github.com/send-it/sendit-core/internal/auth"
 	"github.com/send-it/sendit-core/internal/billing"
 	"github.com/send-it/sendit-core/internal/campaigns"
+	"github.com/send-it/sendit-core/internal/deliverability"
 	"github.com/send-it/sendit-core/internal/dnsaudit"
 	"github.com/send-it/sendit-core/internal/domains"
 	"github.com/send-it/sendit-core/internal/guardclient"
+	"github.com/send-it/sendit-core/internal/inbound"
+	"github.com/send-it/sendit-core/internal/ippools"
 	"github.com/send-it/sendit-core/internal/ratelimit"
 	"github.com/send-it/sendit-core/internal/relay"
 	"github.com/send-it/sendit-core/internal/store"
 	"github.com/send-it/sendit-core/internal/tracking"
 	"github.com/send-it/sendit-core/internal/verifier"
 	"github.com/send-it/sendit-core/internal/webhooks"
+	"github.com/send-it/sendit-core/internal/workspaces"
 )
 
 type Server struct {
-	auth         *auth.Store
-	guard        guardclient.Evaluator
-	store        *store.MemoryStore
-	mailer       *relay.Mailer
-	limiter      *ratelimit.GCRALimiter
-	domains      *domains.Manager
-	webhooks     *webhooks.Dispatcher
-	verifier     *verifier.Engine
-	audiences    *audiences.Manager
-	campaigns    *campaigns.Manager
-	tracking     *tracking.Signer
-	billing      *billing.Manager
-	publicBaseURL string
-	logger       *slog.Logger
+	auth           *auth.Store
+	guard          guardclient.Evaluator
+	store          *store.MemoryStore
+	mailer         *relay.Mailer
+	limiter        *ratelimit.GCRALimiter
+	domains        *domains.Manager
+	webhooks       *webhooks.Dispatcher
+	verifier       *verifier.Engine
+	audiences      *audiences.Manager
+	campaigns      *campaigns.Manager
+	tracking       *tracking.Signer
+	billing        *billing.Manager
+	ipPools        *ippools.Manager
+	deliverability *deliverability.Watchdog
+	workspaces     *workspaces.Manager
+	inbound        *inbound.Store
+	publicBaseURL  string
+	logger         *slog.Logger
 }
 
 type sendEmailRequest struct {
@@ -90,20 +98,24 @@ func NewServer(
 		publicBase = "http://localhost:8080"
 	}
 	return &Server{
-		auth:          authStore,
-		guard:         guard,
-		store:         memStore,
-		mailer:        mailer,
-		limiter:       ratelimit.NewGCRALimiter(),
-		domains:       domains.NewManager(),
-		webhooks:      webhooks.NewDispatcher(),
-		verifier:      verifier.NewEngine(os.Getenv("MAIL_HOSTNAME")),
-		audiences:     audiences.NewManager(),
-		campaigns:     campaigns.NewManager(),
-		tracking:      tracking.NewSigner(os.Getenv("TRACKING_HMAC_SECRET")),
-		billing:       billing.NewManager(),
-		publicBaseURL: publicBase,
-		logger:        logger,
+		auth:           authStore,
+		guard:          guard,
+		store:          memStore,
+		mailer:         mailer,
+		limiter:        ratelimit.NewGCRALimiter(),
+		domains:        domains.NewManager(),
+		webhooks:       webhooks.NewDispatcher(),
+		verifier:       verifier.NewEngine(os.Getenv("MAIL_HOSTNAME")),
+		audiences:      audiences.NewManager(),
+		campaigns:      campaigns.NewManager(),
+		tracking:       tracking.NewSigner(os.Getenv("TRACKING_HMAC_SECRET")),
+		billing:        billing.NewManager(),
+		ipPools:        ippools.NewManager(),
+		deliverability: deliverability.NewWatchdog(),
+		workspaces:     workspaces.NewManager(),
+		inbound:        inbound.NewStore(),
+		publicBaseURL:  publicBase,
+		logger:         logger,
 	}
 }
 
@@ -152,6 +164,9 @@ func (s *Server) Routes() http.Handler {
 	// Phase 2: Verifier, Audiences/UU PDP, Templates, Broadcasts, Tracking/RFC 8058 & Billing
 	s.registerPhase2Routes(mux)
 
+	// Phase 3: Dedicated IPs & Warmup, RBL/DMARC/FBL Deliverability, Segments/A-B, Agency Sub-Accounts & Inbound MIME
+	s.registerPhase3Routes(mux)
+
 	return withCORS(mux)
 }
 
@@ -195,7 +210,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"service":      "ingest-api",
-		"phase":        "phase-2-public-launch",
+		"phase":        "phase-3-deliverability-growth",
 		"status":       "ok",
 		"guard_engine": guardStatus,
 		"mail_driver":  s.mailer.Driver(),

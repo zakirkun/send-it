@@ -449,3 +449,121 @@ export const updateSubscription = (
       body: JSON.stringify({ plan_code: planCode, currency, gateway }),
     }
   );
+
+// Phase 3: Dedicated IPs & 30-Day Warmup
+export interface IPPoolEntry {
+  id: string;
+  pool_name: string;
+  pool_type: string;
+  delivery_backend: string;
+  ip_address: string;
+  ptr_hostname: string;
+  status: string;
+  reputation_score: number;
+  snds_color: string;
+  warmup?: {
+    current_day: number;
+    daily_cap_total: number;
+    isp_daily_caps: Record<string, number>;
+    sent_today_total: number;
+    auto_overflow_enabled: boolean;
+    status: string;
+  };
+}
+
+export interface RBLReport {
+  target: string;
+  target_type: string;
+  checked_lists: number;
+  listed_count: number;
+  status: string;
+  hits: Array<{ provider: string; listed: boolean; return_code?: string }>;
+}
+
+export interface DMARCSummary {
+  reporter_org: string;
+  report_id: string;
+  domain: string;
+  policy: string;
+  total_messages: number;
+  aligned_pass_rate_pct: number;
+  sources: Array<{ source_ip: string; count: number; disposition: string; dkim: string; spf: string }>;
+}
+
+export interface ReputationSnapshot {
+  total_delivered: number;
+  hard_bounces: number;
+  spam_complaints: number;
+  bounce_rate_pct: number;
+  complaint_rate_pct: number;
+  google_yahoo_compliant: boolean;
+  circuit_breaker_tripped: boolean;
+}
+
+export interface SubAccount {
+  id: string;
+  name: string;
+  env: string;
+  data_region: string;
+  daily_quota_cap: number;
+  status: string;
+}
+
+export interface InboundMessage {
+  id: string;
+  from: string;
+  to: string[];
+  subject: string;
+  text_body: string;
+  attachments?: Array<{ filename: string; content_type: string; size_bytes: number }>;
+  guard_verdict: string;
+  spam_score: number;
+  ai_phish_score: number;
+  received_at: string;
+}
+
+export const listIPPools = (apiKey: string) => reqJSON<{ items: IPPoolEntry[] }>("/v1/ip-pools", apiKey);
+export const provisionDedicatedIP = (apiKey: string, ipAddress: string, ptrHostname: string) =>
+  reqJSON<IPPoolEntry>("/v1/ip-pools/dedicated", apiKey, {
+    method: "POST",
+    body: JSON.stringify({ ip_address: ipAddress, ptr_hostname: ptrHostname, auto_overflow: true }),
+  });
+export const advanceIPWarmup = (apiKey: string, ip: string) =>
+  reqJSON<IPPoolEntry>(`/v1/ip-pools/${encodeURIComponent(ip)}/warmup/advance`, apiKey, { method: "POST" });
+export const drainIP = (apiKey: string, ip: string) =>
+  reqJSON<IPPoolEntry>(`/v1/ip-pools/${encodeURIComponent(ip)}/drain`, apiKey, { method: "POST" });
+
+export const checkRBL = (apiKey: string, target: string) =>
+  reqJSON<RBLReport>("/v1/deliverability/rbl-check", apiKey, {
+    method: "POST",
+    body: JSON.stringify({ target }),
+  });
+export const listDMARCReports = (apiKey: string) =>
+  reqJSON<{ items: DMARCSummary[] }>("/v1/deliverability/dmarc-rua", apiKey);
+export const ingestDMARCRUA = (apiKey: string, xml: string) =>
+  reqJSON<DMARCSummary>("/v1/deliverability/dmarc-rua", apiKey, {
+    method: "POST",
+    body: JSON.stringify({ xml }),
+  });
+export const fetchReputation = (apiKey: string) =>
+  reqJSON<ReputationSnapshot>("/v1/deliverability/reputation", apiKey);
+
+export const listSubAccounts = (apiKey: string) =>
+  reqJSON<{ items: SubAccount[] }>("/v1/workspaces", apiKey);
+export const createSubAccount = (apiKey: string, name: string, region: string, dailyQuotaCap: number) =>
+  reqJSON<SubAccount>("/v1/workspaces", apiKey, {
+    method: "POST",
+    body: JSON.stringify({ name, env: "client", data_region: region, daily_quota_cap: dailyQuotaCap }),
+  });
+export const issueSubAccountKey = (apiKey: string, workspaceId: string) =>
+  reqJSON<{ workspace: SubAccount; plaintext: string }>(`/v1/workspaces/${workspaceId}/issue-key`, apiKey, {
+    method: "POST",
+  });
+
+export const listInboundMessages = (apiKey: string) =>
+  reqJSON<{ items: InboundMessage[] }>("/v1/inbound/messages", apiKey);
+export const parseInboundMIME = (apiKey: string, rawMime: string) =>
+  reqJSON<InboundMessage>("/v1/inbound/parse", apiKey, {
+    method: "POST",
+    body: JSON.stringify({ raw_mime: rawMime }),
+  });

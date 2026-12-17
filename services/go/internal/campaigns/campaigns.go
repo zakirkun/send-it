@@ -43,6 +43,7 @@ type Campaign struct {
 	Status             string        `json:"status"` // draft | preflight_passed | preflight_failed | completed
 	PreflightSpamScore float64       `json:"preflight_spam_score"`
 	PreflightGrade     string        `json:"preflight_grade,omitempty"`
+	ABTest             *ABTestConfig `json:"ab_test,omitempty"`
 	Stats              CampaignStats `json:"stats"`
 	CreatedAt          time.Time     `json:"created_at"`
 	SentAt             *time.Time    `json:"sent_at,omitempty"`
