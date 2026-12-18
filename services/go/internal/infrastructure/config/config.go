@@ -99,6 +99,7 @@ type IngestConfig struct {
 	AIAdjudicatorURL         string
 	InternalAdjudicatorToken string
 	MailHostname             string
+	MaildirRoot              string
 	AdminSessionSecret       string
 	UserSessionSecret        string
 	TrackingHMACSecret       string
@@ -139,6 +140,7 @@ func LoadIngestConfig() IngestConfig {
 		AIAdjudicatorURL:         strings.TrimRight(strings.TrimSpace(os.Getenv("AI_ADJUDICATOR_URL")), "/"),
 		InternalAdjudicatorToken: strings.TrimSpace(os.Getenv("INTERNAL_ADJUDICATOR_TOKEN")),
 		MailHostname:             strings.TrimSpace(os.Getenv("MAIL_HOSTNAME")),
+		MaildirRoot:              strings.TrimSpace(os.Getenv("SENDIT_MAILDIR_ROOT")),
 		AdminSessionSecret:       strings.TrimSpace(os.Getenv("ADMIN_SESSION_SECRET")),
 		UserSessionSecret:        strings.TrimSpace(os.Getenv("USER_SESSION_SECRET")),
 		TrackingHMACSecret:       strings.TrimSpace(os.Getenv("TRACKING_HMAC_SECRET")),

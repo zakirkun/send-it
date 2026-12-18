@@ -843,3 +843,52 @@ paths:
 
   /v1/internal/kumomta/events:
     post: { summary: Internal KumoMTA bounce, delivery, and feedback-loop webhook ingestion authenticated via X-Internal-Token, responses: { "200": { description: Events ingested } } }
+
+  /v1/mailboxes:
+    get: { summary: List workspace hosted mailboxes, aliases, folder counts, and IMAP/SMTP settings, responses: { "200": { description: Mailboxes } } }
+    post: { summary: Provision a custom-domain hosted mailbox with PBKDF2 app password and Maildir path, responses: { "201": { description: Created mailbox } } }
+
+  /v1/mailboxes/{id}:
+    get: { summary: Get mailbox details, folder counts, and IMAP/SMTP client settings, responses: { "200": { description: Mailbox } } }
+    put: { summary: Update mailbox display name, quota, catch-all, auto-reply, signature, or status, responses: { "200": { description: Updated mailbox } } }
+    delete: { summary: Delete hosted mailbox and linked aliases, responses: { "200": { description: Deleted } } }
+
+  /v1/mailboxes/{id}/rotate-password:
+    post: { summary: Rotate IMAP/POP3/SMTP app password for a hosted mailbox, responses: { "200": { description: Rotated password } } }
+
+  /v1/mailboxes/aliases:
+    post: { summary: Create a custom-domain email alias routing into a hosted mailbox, responses: { "201": { description: Created alias } } }
+
+  /v1/mailboxes/aliases/{id}:
+    delete: { summary: Delete an email alias, responses: { "200": { description: Deleted } } }
+
+  /v1/mailboxes/linux-config:
+    get: { summary: Export Native Linux Dovecot virtual userdb and Postfix virtual mailbox/alias maps, responses: { "200": { description: Linux config snippets } } }
+
+  /v1/mailboxes/{id}/messages:
+    get: { summary: List/search Webmail messages by folder, starred, unread, or label with folder counts, responses: { "200": { description: Messages } } }
+
+  /v1/mailboxes/{id}/threads/{threadId}:
+    get: { summary: Retrieve chronological messages in a Webmail conversation thread, responses: { "200": { description: Thread messages } } }
+
+  /v1/mailboxes/{id}/send:
+    post: { summary: Compose, reply, or forward email from a hosted mailbox through 4-Layer Guard and MTA, responses: { "202": { description: Sent message } } }
+
+  /v1/mailboxes/{id}/drafts:
+    post: { summary: Create or update a Webmail draft message, responses: { "200": { description: Saved draft } } }
+
+  /v1/mailboxes/{id}/messages/{msgId}:
+    patch: { summary: Mark read/unread, star/unstar, move folder, or update labels on a mailbox message, responses: { "200": { description: Updated message } } }
+    delete: { summary: Move message to Trash or permanently delete, responses: { "200": { description: Deleted } } }
+
+  /v1/mailboxes/{id}/empty-folder:
+    post: { summary: Bulk empty Trash or Spam folder, responses: { "200": { description: Emptied count } } }
+
+  /v1/mailboxes/receive:
+    post: { summary: Deliver raw RFC 5322 MIME or structured inbound email through 4-Layer Guard into matching hosted mailbox, responses: { "201": { description: Delivered messages } } }
+
+  /v1/admin/mailboxes:
+    get: { summary: Platform-wide hosted mailbox oversight and storage/spam KPIs (admin:mailboxes:read), responses: { "200": { description: Admin mailbox inventory } } }
+
+  /v1/admin/mailboxes/{id}:
+    put: { summary: Suspend/reactivate or resize quota on any tenant mailbox (Step-Up MFA required), responses: { "200": { description: Updated mailbox } } }

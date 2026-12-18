@@ -33,6 +33,7 @@ import (
 	"github.com/send-it/sendit-core/internal/modules/governance"
 	"github.com/send-it/sendit-core/internal/modules/inbound"
 	"github.com/send-it/sendit-core/internal/modules/ippool"
+	"github.com/send-it/sendit-core/internal/modules/mailbox"
 	"github.com/send-it/sendit-core/internal/modules/messaging"
 	"github.com/send-it/sendit-core/internal/modules/rbac"
 	"github.com/send-it/sendit-core/internal/modules/verifier"
@@ -64,6 +65,7 @@ type Server struct {
 	deliverability   *deliverability.Watchdog
 	workspaces       *workspace.Manager
 	inbound          *inbound.Store
+	mailboxes        *mailbox.Manager
 	automations      *automation.Manager
 	enterprise       *enterprise.Manager
 	rbac             *rbac.Engine
@@ -116,6 +118,7 @@ func NewServerWithRuntime(
 	billingMgr := billing.NewManager()
 	engagementMgr := engagement.NewManager(cfg.PreferenceHMACSecret)
 	webhooksDisp := webhooks.NewDispatcher()
+	mailboxMgr := mailbox.NewManager(cfg.MailHostname, cfg.MaildirRoot)
 
 	// Wire proactive alert email transport via native MTA & webhook failure streak callback.
 	engagementMgr.SetAlertEmailSender(func(ctx context.Context, to, subject, body string) error {
@@ -151,6 +154,7 @@ func NewServerWithRuntime(
 		govMgr.AttachBackend(bootCtx, rt.Backend)
 		domainsMgr.AttachBackend(bootCtx, rt.Backend)
 		billingMgr.AttachBackend(bootCtx, rt.Backend)
+		mailboxMgr.AttachBackend(bootCtx, rt.Backend)
 	}
 
 	return &Server{
@@ -176,6 +180,7 @@ func NewServerWithRuntime(
 		deliverability:           deliverability.NewWatchdog(),
 		workspaces:               workspace.NewManager(),
 		inbound:                  inbound.NewStore(),
+		mailboxes:                mailboxMgr,
 		automations:              automation.NewManager(),
 		enterprise:               enterprise.NewManager(),
 		rbac:                     rbac.NewEngine(),
@@ -209,6 +214,7 @@ func (s *Server) Routes() http.Handler {
 	s.registerCustomerPortalRoutes(mux)
 	s.registerEngagementAndAlertsRoutes(mux)
 	s.registerStudioAndFinOpsRoutes(mux)
+	s.registerMailboxRoutes(mux)
 
 	return withCORS(mux)
 }

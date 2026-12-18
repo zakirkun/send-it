@@ -1,0 +1,15 @@
+# Send-It Native Linux Postfix Virtual Mailbox & Inbound Guard Delivery Map Template
+# Include in /etc/postfix/main.cf when enabling hosted Maildir + Dovecot IMAP on Linux
+
+virtual_mailbox_domains = hash:/etc/postfix/sendit_vdomains
+virtual_mailbox_base = /var/mail/vhosts
+virtual_mailbox_maps = hash:/etc/postfix/sendit_vmailbox
+virtual_alias_maps = hash:/etc/postfix/sendit_valias
+virtual_uid_maps = static:5000
+virtual_gid_maps = static:5000
+virtual_transport = lmtp:unix:private/dovecot-lmtp
+
+# Inbound 4-Layer Guard Milter / Rspamd inspection before Maildir delivery
+smtpd_milters = inet:127.0.0.1:11332
+non_smtpd_milters = inet:127.0.0.1:11332
+milter_default_action = accept

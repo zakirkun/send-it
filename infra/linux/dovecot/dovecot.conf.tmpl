@@ -1,0 +1,82 @@
+# Send-It Native Linux Dovecot IMAP/POP3/LMTP Virtual Mailbox Configuration Template
+# Deploy to /etc/dovecot/conf.d/99-sendit-mailboxes.conf
+
+protocols = imap pop3 lmtp
+
+mail_location = maildir:/var/mail/vhosts/%d/%n:LAYOUT=fs
+mail_uid = vmail
+mail_gid = vmail
+first_valid_uid = 5000
+last_valid_uid = 5000
+
+ssl = required
+ssl_cert = </etc/letsencrypt/live/${MAIL_HOSTNAME}/fullchain.pem
+ssl_key = </etc/letsencrypt/live/${MAIL_HOSTNAME}/privkey.pem
+ssl_min_protocol = TLSv1.2
+
+# Exported live via GET /v1/mailboxes/linux-config or synced by sendit-ingest-api
+passdb {
+  driver = passwd-file
+  args = scheme=PBKDF2-SHA256 /etc/dovecot/sendit-users
+}
+
+userdb {
+  driver = passwd-file
+  args = /etc/dovecot/sendit-users
+}
+
+namespace inbox {
+  inbox = yes
+  mailbox Drafts {
+    special_use = \Drafts
+    auto = subscribe
+  }
+  mailbox Junk {
+    special_use = \Junk
+    auto = subscribe
+  }
+  mailbox Sent {
+    special_use = \Sent
+    auto = subscribe
+  }
+  mailbox Trash {
+    special_use = \Trash
+    auto = subscribe
+  }
+  mailbox Archive {
+    special_use = \Archive
+    auto = subscribe
+  }
+}
+
+service imap-login {
+  inet_listener imap {
+    port = 0
+  }
+  inet_listener imaps {
+    port = 993
+    ssl = yes
+  }
+}
+
+service pop3-login {
+  inet_listener pop3 {
+    port = 0
+  }
+  inet_listener pop3s {
+    port = 995
+    ssl = yes
+  }
+}
+
+service lmtp {
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {
+    mode = 0600
+    user = postfix
+    group = postfix
+  }
+}
+
+plugin {
+  quota = maildir:User quota
+}

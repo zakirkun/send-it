@@ -124,6 +124,13 @@ function ConsoleShell({ children }: { children: React.ReactNode }) {
 
         <div className="mt-6 space-y-2 border-t border-zinc-800 pt-4 text-xs">
           <Link
+            href="/mail/inbox"
+            onClick={() => setMobileNavOpen(false)}
+            className="block rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-center font-semibold text-emerald-300 transition hover:bg-emerald-500/25"
+          >
+            {t("Open Webmail Client (/mail) →", "Buka Webmail (/mail) →")}
+          </Link>
+          <Link
             href="/"
             onClick={() => setMobileNavOpen(false)}
             className="block rounded-lg border border-zinc-800 px-3 py-2 text-center text-zinc-300 transition hover:border-emerald-500/40 hover:text-emerald-300"

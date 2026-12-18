@@ -51,12 +51,12 @@ const PRESETS = {
 };
 
 const QUICK_ROUTES = [
+  { href: "/console/mailboxes", labelEn: "Hosted Mailboxes", labelId: "Mailbox Hosting" },
+  { href: "/mail/inbox", labelEn: "Open Webmail (/mail)", labelId: "Buka Webmail (/mail)" },
   { href: "/console/sandbox-inbox", labelEn: "Virtual Sandbox Inbox", labelId: "Kotak Masuk Sandbox" },
   { href: "/console/domains", labelEn: "Domains & DKIM", labelId: "Domain & DKIM" },
   { href: "/console/templates", labelEn: "Template Studio", labelId: "Studio Templat" },
-  { href: "/console/deliverability", labelEn: "Deliverability & IP Pools", labelId: "Deliverability & Pool IP" },
-  { href: "/console/coach", labelEn: "Health Coach & SDK", labelId: "Pelatih Kesehatan & SDK" },
-  { href: "/console/team", labelEn: "Team & Security", labelId: "Tim & Keamanan" },
+  { href: "/console/deliverability", labelEn: "Deliverability & Pools", labelId: "Deliverability & Pool" },
 ];
 
 export default function ConsoleSandboxPage() {

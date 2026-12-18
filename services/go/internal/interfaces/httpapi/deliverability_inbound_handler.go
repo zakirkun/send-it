@@ -15,6 +15,7 @@ import (
 	"github.com/send-it/sendit-core/internal/infrastructure/guard"
 	"github.com/send-it/sendit-core/internal/modules/audience"
 	"github.com/send-it/sendit-core/internal/modules/inbound"
+	"github.com/send-it/sendit-core/internal/modules/mailbox"
 )
 
 func (s *Server) registerDeliverabilityAndInboundRoutes(mux *http.ServeMux) {
@@ -466,6 +467,30 @@ func (s *Server) handleInboundParse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.inbound.Save(parsed)
+
+	// Automatically route parsed inbound email into matching hosted mailboxes (exact, alias, or catch-all).
+	mbAtts := make([]mailbox.Attachment, 0, len(parsed.Attachments))
+	for _, a := range parsed.Attachments {
+		mbAtts = append(mbAtts, mailbox.Attachment{
+			Filename: a.Filename, ContentType: a.ContentType, SizeBytes: a.SizeBytes,
+		})
+	}
+	_, _ = s.mailboxes.DeliverInbound(mailbox.DeliverInboundInput{
+		WorkspaceID:  principal.WorkspaceID,
+		From:         parsed.From,
+		To:           parsed.To,
+		Subject:      parsed.Subject,
+		MessageIDHdr: parsed.MessageIDHdr,
+		InReplyTo:    parsed.InReplyTo,
+		TextBody:     parsed.TextBody,
+		HTMLBody:     parsed.HTMLBody,
+		Attachments:  mbAtts,
+		GuardVerdict: parsed.GuardVerdict,
+		SpamScore:    parsed.SpamScore,
+		AIPhishScore: parsed.AIPhishScore,
+		RawMIME:      req.RawMIME,
+	})
+
 	s.webhooks.Emit(principal.WorkspaceID, "inbound.received", map[string]any{
 		"inbound_id":    parsed.ID,
 		"from":          parsed.From,

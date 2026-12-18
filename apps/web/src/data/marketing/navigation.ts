@@ -34,6 +34,8 @@ export const MARKETING_FOOTER_COLUMNS: MarketingFooterColumn[] = [
     title: { en: "Developer Surfaces", id: "Permukaan Developer" },
     links: [
       { href: "/console", label: { en: "Guard & Send Sandbox", id: "Sandbox Guard & Kirim" } },
+      { href: "/console/mailboxes", label: { en: "Hosted Mailboxes & IMAP", id: "Mailbox & IMAP Hosting" } },
+      { href: "/mail/inbox", label: { en: "Webmail Client (/mail)", id: "Klien Webmail (/mail)" } },
       { href: "/console/sandbox-inbox", label: { en: "Virtual Sandbox Inbox", id: "Kotak Masuk Sandbox" } },
       { href: "/console/streams", label: { en: "Streams & Scheduled Sends", id: "Stream & Jadwal Kirim" } },
       { href: "/console/webhooks", label: { en: "Webhooks & API Keys", id: "Webhook & Kunci API" } },

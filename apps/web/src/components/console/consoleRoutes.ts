@@ -1,5 +1,6 @@
 export type ConsoleModuleKey =
   | "sandbox"
+  | "mailboxes"
   | "sandbox_inbox"
   | "streams_activity"
   | "webhooks_keys"
@@ -46,6 +47,14 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
         labelId: "Sandbox Guard & Kirim",
         descEn: "Interactive 4-Layer Anti-Fraud Guard check, single & batch email sending, and live audit log.",
         descId: "Uji Guard Anti-Fraud 4-Lapis, kirim email tunggal & batch, serta log audit langsung.",
+      },
+      {
+        id: "mailboxes",
+        href: "/console/mailboxes",
+        labelEn: "Hosted Mailboxes & IMAP",
+        labelId: "Mailbox & IMAP Hosting",
+        descEn: "Provision custom-domain mailboxes, aliases, IMAP/SMTP credentials, Linux Dovecot maps, and open Webmail.",
+        descId: "Kelola mailbox domain khusus, alias, kredensial IMAP/SMTP, peta Dovecot Linux, dan buka Webmail.",
       },
       {
         id: "sandbox_inbox",
@@ -202,6 +211,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
 
 const MODULE_ROUTE_MAP: Record<ConsoleModuleKey, string> = {
   sandbox: "/console",
+  mailboxes: "/console/mailboxes",
   sandbox_inbox: "/console/sandbox-inbox",
   streams_activity: "/console/streams",
   webhooks_keys: "/console/webhooks",
