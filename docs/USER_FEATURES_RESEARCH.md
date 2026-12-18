@@ -239,8 +239,8 @@ flowchart TD
 7. **[Done] Workspace Proactive Alert Rules** (`CoachAlertsSdkTab.tsx`, `/v1/alerts*`: Slack/Discord/Telegram/Webhook/Email rules for bounce spikes, 0.15% complaint warnings, DNS drift, and quota exhaustion + live Test Alert dispatch).
 8. **[Done] Deliverability Health Coach (`0–100` Fix-It Advisor) & Live Multi-Language SDK Code Generator** (`GET /v1/deliverability/coach`, `CoachAlertsSdkTab.tsx`: composite 0–100 score + bilingual EN/ID fix cards + live `cURL`/`TypeScript`/`Go`/`Python`/`PHP`/`SMTP` generator).
 
-### User Wave 3 — Power Marketers, Self-Serve FinOps & AI Agent Readiness
+### User Wave 3 — Power Marketers, Self-Serve FinOps & AI Agent Readiness (**Implemented**)
 *Completes full Brevo/SendGrid/Mailtrap commercial readiness.*
-9. **Visual Block Email Builder & AI Send-Time Optimization (STO)**.
-10. **Self-Service Billing Forecast, Hard Monthly Spend Caps, PKP NPWP Profile & Invoice History**.
-11. **SIEM Audit Log Export (CSV/JSON) & MCP / AI-Agent Email Integration Guide**.
+9. **[Done] Visual Block Email Builder & AI Send-Time Optimization (STO)** (`internal/userwave3`, `VisualBuilderStoTab.tsx`, `/v1/builder/compile`, `/v1/builder/save-template`, `/v1/sto/plan`: drag-free visual block editor with Outlook/Gmail-safe table HTML compiler, Gmail 102KB clip check, Desktop/Mobile preview, 1-click Save to Template Studio & Send to Sandbox, plus 24h WIB/WITA/UTC individualized AI STO slots & expected open-rate lift).
+10. **[Done] Self-Service Billing Forecast, Hard Monthly Spend Caps, PKP NPWP Profile & Invoice History** (`FinOpsSiemMcpTab.tsx`, `/v1/billing/self-serve`, `/v1/billing/tax-profile`, `/v1/billing/spend-cap`, `/v1/billing/self-serve/efaktur`: real-time end-of-month usage & IDR/USD projection with PMK 131/2024 11% effective PPN, configurable hard monthly spend cap & overage kill-switch, validated 15/16-digit Indonesian PKP NPWP/NIK profile, and self-serve Coretax e-Faktur CSV export).
+11. **[Done] SIEM Audit Log Export (CSV/NDJSON/CEF) & MCP / AI-Agent Tooling Manifest** (`FinOpsSiemMcpTab.tsx`, `/v1/enterprise/audit-logs/export`, `/v1/developer/mcp-manifest`: SOC-ready `CSV`, `NDJSON`, and ArcSight `CEF` audit log downloads plus machine-readable MCP JSON tool manifest & IDE config for Cursor / Claude / Antigravity AI agents).

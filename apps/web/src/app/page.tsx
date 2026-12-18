@@ -9,12 +9,14 @@ import { DeliverabilityTab } from "@/components/DeliverabilityTab";
 import { DomainsTab } from "@/components/DomainsTab";
 import { EngagementPrefsTab } from "@/components/EngagementPrefsTab";
 import { EnterpriseTab } from "@/components/EnterpriseTab";
+import { FinOpsSiemMcpTab } from "@/components/FinOpsSiemMcpTab";
 import { GuardOpsTab } from "@/components/GuardOpsTab";
 import { SandboxInboxTab } from "@/components/SandboxInboxTab";
 import { StreamsActivityTab } from "@/components/StreamsActivityTab";
 import { TeamOnboardingTab } from "@/components/TeamOnboardingTab";
 import { TemplatesTab } from "@/components/TemplatesTab";
 import { VerifierBillingTab } from "@/components/VerifierBillingTab";
+import { VisualBuilderStoTab } from "@/components/VisualBuilderStoTab";
 import { WebhooksKeysTab } from "@/components/WebhooksKeysTab";
 import {
   API_BASE,
@@ -67,9 +69,11 @@ type TabKey =
   | "sandbox"
   | "sandbox_inbox"
   | "templates"
+  | "visual_builder_sto"
   | "streams_activity"
   | "engagement_prefs"
   | "coach_alerts"
+  | "finops_siem_mcp"
   | "team_onboarding"
   | "broadcasts"
   | "deliverability"
@@ -207,9 +211,11 @@ export default function ConsolePage() {
     { id: "sandbox", label: "Guard & Send" },
     { id: "sandbox_inbox", label: "Sandbox Inbox" },
     { id: "templates", label: "Template Studio" },
+    { id: "visual_builder_sto", label: "Visual Builder & STO" },
     { id: "streams_activity", label: "Streams & Schedule" },
     { id: "engagement_prefs", label: "Contacts 360 & Prefs" },
     { id: "coach_alerts", label: "Health Coach & SDK" },
+    { id: "finops_siem_mcp", label: "FinOps, SIEM & MCP" },
     { id: "team_onboarding", label: "Team & Account" },
     { id: "broadcasts", label: "Broadcasts" },
     { id: "deliverability", label: "Deliverability & IPs" },
@@ -312,11 +318,13 @@ export default function ConsolePage() {
 
       {activeTab === "sandbox_inbox" && <SandboxInboxTab apiKey={apiKey} onActivityChange={() => void refreshStatus()} />}
       {activeTab === "templates" && <TemplatesTab apiKey={apiKey} />}
+      {activeTab === "visual_builder_sto" && <VisualBuilderStoTab apiKey={apiKey} />}
       {activeTab === "streams_activity" && <StreamsActivityTab apiKey={apiKey} />}
       {activeTab === "engagement_prefs" && <EngagementPrefsTab apiKey={apiKey} />}
       {activeTab === "coach_alerts" && (
         <CoachAlertsSdkTab apiKey={apiKey} onJumpTab={(t) => setActiveTab(t as TabKey)} />
       )}
+      {activeTab === "finops_siem_mcp" && <FinOpsSiemMcpTab apiKey={apiKey} />}
       {activeTab === "team_onboarding" && (
         <TeamOnboardingTab
           apiKey={apiKey}

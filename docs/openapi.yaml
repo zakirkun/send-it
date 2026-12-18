@@ -792,3 +792,30 @@ paths:
 
   /v1/deliverability/coach:
     get: { summary: Compute live 0-100 workspace Deliverability Health Score with bilingual EN+ID actionable fix cards, responses: { "200": { description: Deliverability Health Coach report } } }
+
+  /v1/builder/compile:
+    post: { summary: Compile modular Visual Email Blocks into Outlook/Gmail-safe inlined table HTML and plain text, responses: { "200": { description: Compiled HTML/text and byte diagnostics } } }
+
+  /v1/builder/save-template:
+    post: { summary: Compile visual blocks and publish directly into the Versioned Template Studio, responses: { "201": { description: Published visual template } } }
+
+  /v1/sto/plan:
+    post: { summary: Compute 24-hour individualized AI Send-Time Optimization (STO) slots using Contact 360 open peaks and timezone windows, responses: { "200": { description: AI STO delivery schedule } } }
+
+  /v1/billing/self-serve:
+    get: { summary: Self-service End-of-Month usage/spend forecast, Hard Spend Cap policy, and Indonesian PKP Tax Profile, responses: { "200": { description: Self-serve FinOps overview } } }
+
+  /v1/billing/tax-profile:
+    put: { summary: Save workspace Indonesian 16-digit PKP NPWP/NIK legal tax profile, responses: { "200": { description: Tax profile saved } } }
+
+  /v1/billing/spend-cap:
+    put: { summary: Configure Hard Monthly Spend Cap and auto-pause broadcast guardrail, responses: { "200": { description: Spend cap saved } } }
+
+  /v1/billing/self-serve/efaktur:
+    post: { summary: Generate self-serve Coretax e-Faktur (PMK 131/2024 Kode 04, 11% effective PPN) auto-filled from saved PKP NPWP profile, responses: { "200": { description: Self-serve e-Faktur CSV } } }
+
+  /v1/enterprise/audit-logs/export:
+    get: { summary: Export workspace SHA-256 hash-chained audit logs in SIEM-ready CSV, NDJSON (Datadog/Elastic), or CEF (Splunk/QRadar) format, responses: { "200": { description: SIEM audit export stream } } }
+
+  /v1/developer/mcp-manifest:
+    get: { summary: Retrieve Model Context Protocol (MCP) tool definitions and client config for AI-agent email integration, responses: { "200": { description: MCP manifest } } }

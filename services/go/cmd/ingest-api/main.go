@@ -33,6 +33,7 @@ import (
 	"github.com/send-it/sendit-core/internal/tracking"
 	"github.com/send-it/sendit-core/internal/userdx"
 	"github.com/send-it/sendit-core/internal/userwave2"
+	"github.com/send-it/sendit-core/internal/userwave3"
 	"github.com/send-it/sendit-core/internal/verifier"
 	"github.com/send-it/sendit-core/internal/webhooks"
 	"github.com/send-it/sendit-core/internal/workspaces"
@@ -63,6 +64,7 @@ type Server struct {
 	tier1            *tier1ops.Manager
 	userDX           *userdx.Manager
 	userW2           *userwave2.Manager
+	userW3           *userwave3.Manager
 	aiAdjudicatorURL string
 	publicBaseURL    string
 	logger           *slog.Logger
@@ -145,6 +147,7 @@ func NewServer(
 		tier1:            tier1ops.NewManager(),
 		userDX:           userdx.NewManager(os.Getenv("USER_SESSION_SECRET")),
 		userW2:           userwave2.NewManager(os.Getenv("PREFERENCE_HMAC_SECRET")),
+		userW3:           userwave3.NewManager(),
 		aiAdjudicatorURL: strings.TrimRight(os.Getenv("AI_ADJUDICATOR_URL"), "/"),
 		publicBaseURL:    publicBase,
 		logger:           logger,
@@ -208,6 +211,9 @@ func (s *Server) Routes() http.Handler {
 
 	// Customer Console User Wave 2: Hosted Preference Center, Contact 360/Engagement/Auto-Sunset, Proactive Alerts & Deliverability Coach
 	s.registerUserWave2Routes(mux)
+
+	// Customer Console User Wave 3: Visual Block Builder, AI STO, Self-Serve FinOps/NPWP/Spend Caps, SIEM Audit Export & MCP Manifest
+	s.registerUserWave3Routes(mux)
 
 	return withCORS(mux)
 }
