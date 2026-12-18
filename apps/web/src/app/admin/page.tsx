@@ -26,14 +26,17 @@ import {
   fetchAdminOverview,
   fetchDevTOTP,
 } from "@/lib/adminApi";
+import { IS_DEV_AUTH_ENABLED } from "@/lib/api";
 
-const DEMO_ADMINS = [
-  { label: "Super Admin (*)", email: "superadmin@send-it.io", pass: "SendItAdmin#2026" },
-  { label: "Trust & Safety Lead", email: "trust@send-it.io", pass: "SendItTrust#2026" },
-  { label: "Deliverability Ops", email: "deliverability@send-it.io", pass: "SendItMta#2026" },
-  { label: "DPO / Legal (UU PDP)", email: "dpo@send-it.io", pass: "SendItDpo#2026" },
-  { label: "Support (Read-Only)", email: "support@send-it.io", pass: "SendItSupport#2026" },
-];
+const DEMO_ADMINS = IS_DEV_AUTH_ENABLED
+  ? [
+      { label: "Super Admin (*)", email: "superadmin@send-it.io", pass: "SendItAdmin#2026" },
+      { label: "Trust & Safety Lead", email: "trust@send-it.io", pass: "SendItTrust#2026" },
+      { label: "Deliverability Ops", email: "deliverability@send-it.io", pass: "SendItMta#2026" },
+      { label: "DPO / Legal (UU PDP)", email: "dpo@send-it.io", pass: "SendItDpo#2026" },
+      { label: "Support (Read-Only)", email: "support@send-it.io", pass: "SendItSupport#2026" },
+    ]
+  : [];
 
 export default function InternalAdminPage() {
   const [token, setToken] = useState<string>("");
@@ -44,8 +47,8 @@ export default function InternalAdminPage() {
   const [overview, setOverview] = useState<Record<string, unknown> | null>(null);
 
   // Login form state
-  const [email, setEmail] = useState(DEMO_ADMINS[0].email);
-  const [password, setPassword] = useState(DEMO_ADMINS[0].pass);
+  const [email, setEmail] = useState(IS_DEV_AUTH_ENABLED ? (DEMO_ADMINS[0]?.email ?? "") : "");
+  const [password, setPassword] = useState(IS_DEV_AUTH_ENABLED ? (DEMO_ADMINS[0]?.pass ?? "") : "");
   const [totp, setTotp] = useState("");
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -95,16 +98,15 @@ export default function InternalAdminPage() {
 
   async function onLogin(e: React.FormEvent) {
     e.preventDefault();
+    const code = totp.trim();
+    if (!code) {
+      setLoginErr("Enter your 6-digit RFC 6238 TOTP authenticator code to sign in.");
+      return;
+    }
     setBusy(true);
     setLoginErr(null);
     try {
-      let code = totp.trim();
-      if (!code) {
-        const auto = await fetchDevTOTP(email);
-        code = auto.totp_code;
-        setTotp(code);
-      }
-      const res = await adminLogin(email, password, code);
+      const res = await adminLogin(email.trim(), password, code);
       setToken(res.token);
       setUser(res.user);
       setPermissions(res.permissions);
@@ -153,31 +155,33 @@ export default function InternalAdminPage() {
             </Link>
           </div>
 
-          <div className="mb-4">
-            <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-              Quick-Select Staff Persona (Compare Dynamic Menus)
+          {IS_DEV_AUTH_ENABLED && DEMO_ADMINS.length > 0 && (
+            <div className="mb-4">
+              <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                Dev-Only Staff Persona Selector (Compare Dynamic Menus)
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {DEMO_ADMINS.map((adm) => (
+                  <button
+                    key={adm.email}
+                    type="button"
+                    onClick={() => {
+                      setEmail(adm.email);
+                      setPassword(adm.pass);
+                      void fillDevTOTP(adm.email);
+                    }}
+                    className={`rounded-md border px-2 py-1.5 text-left text-xs transition ${
+                      email === adm.email
+                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
+                        : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {adm.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {DEMO_ADMINS.map((adm) => (
-                <button
-                  key={adm.email}
-                  type="button"
-                  onClick={() => {
-                    setEmail(adm.email);
-                    setPassword(adm.pass);
-                    void fillDevTOTP(adm.email);
-                  }}
-                  className={`rounded-md border px-2 py-1.5 text-left text-xs transition ${
-                    email === adm.email
-                      ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
-                      : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  {adm.label}
-                </button>
-              ))}
-            </div>
-          </div>
+          )}
 
           <form onSubmit={onLogin} className="space-y-3 text-xs">
             <label className="block text-zinc-400">
@@ -207,13 +211,15 @@ export default function InternalAdminPage() {
                   maxLength={6}
                   className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm tracking-widest text-zinc-100"
                 />
-                <button
-                  type="button"
-                  onClick={() => void fillDevTOTP(email)}
-                  className="rounded-lg border border-zinc-700 px-3 text-xs text-zinc-300 hover:bg-zinc-800"
-                >
-                  Dev Code
-                </button>
+                {IS_DEV_AUTH_ENABLED && (
+                  <button
+                    type="button"
+                    onClick={() => void fillDevTOTP(email)}
+                    className="rounded-lg border border-zinc-700 px-3 text-xs text-zinc-300 hover:bg-zinc-800"
+                  >
+                    Dev Code
+                  </button>
+                )}
               </div>
             </label>
             {loginErr && (
@@ -383,7 +389,13 @@ export default function InternalAdminPage() {
           </div>
         )}
 
-        {activeKey === "domains" && <AdminDomainsTab apiKey={token} />}
+        {activeKey === "domains" && (
+          <AdminDomainsTab
+            token={token}
+            onNavRefresh={() => void syncNavigation(token)}
+            onStepUpRequired={() => setShowStepUpModal(true)}
+          />
+        )}
         {activeKey === "kyc" && (
           <KycVettingPanel
             token={token}
@@ -507,16 +519,23 @@ export default function InternalAdminPage() {
                   maxLength={6}
                   className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100"
                 />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const r = await fetchDevTOTP(user.email);
-                    setStepUpCode(r.totp_code);
-                  }}
-                  className="rounded-lg border border-zinc-700 px-3 text-xs text-zinc-300"
-                >
-                  Dev Code
-                </button>
+                {IS_DEV_AUTH_ENABLED && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setStepUpErr(null);
+                      try {
+                        const r = await fetchDevTOTP(user.email);
+                        setStepUpCode(r.totp_code);
+                      } catch (ex) {
+                        setStepUpErr(ex instanceof Error ? ex.message : "Could not fetch dev TOTP");
+                      }
+                    }}
+                    className="rounded-lg border border-zinc-700 px-3 text-xs text-zinc-300"
+                  >
+                    Dev Code
+                  </button>
+                )}
               </div>
               {stepUpErr && <div className="text-xs text-rose-300">{stepUpErr}</div>}
               <div className="flex justify-end gap-2 text-xs">

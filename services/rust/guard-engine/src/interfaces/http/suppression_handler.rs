@@ -13,6 +13,17 @@ pub async fn add_suppression(
     State(state): State<AppState>,
     Json(request): Json<AddSuppressionRequestDto>,
 ) -> (StatusCode, Json<AddSuppressionResponseDto>) {
+    if request.workspace_id.trim().is_empty() || request.email.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(AddSuppressionResponseDto {
+                status: "invalid_request: workspace_id and email are required".to_string(),
+                workspace_id: request.workspace_id,
+                email: request.email,
+                reason: request.reason,
+            }),
+        );
+    }
     let response = state.manage_suppressions.add(request);
     (StatusCode::CREATED, Json(response))
 }
@@ -29,6 +40,16 @@ pub async fn remove_suppression(
     Query(query): Query<SuppressionQueryDto>,
 ) -> (StatusCode, Json<RemoveSuppressionResponseDto>) {
     let email = query.email.unwrap_or_default();
+    if query.workspace_id.trim().is_empty() || email.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(RemoveSuppressionResponseDto {
+                removed: false,
+                workspace_id: query.workspace_id,
+                email,
+            }),
+        );
+    }
     let response = state
         .manage_suppressions
         .remove(&query.workspace_id, &email);

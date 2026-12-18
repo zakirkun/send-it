@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"log/slog"
 	"net"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
 
 	"github.com/send-it/sendit-core/internal/application/usecase"
 	"github.com/send-it/sendit-core/internal/infrastructure/config"
@@ -12,6 +17,7 @@ import (
 	"github.com/send-it/sendit-core/internal/infrastructure/mta"
 	"github.com/send-it/sendit-core/internal/interfaces/smtpapi"
 	"github.com/send-it/sendit-core/internal/modules/apikey"
+	"github.com/send-it/sendit-core/internal/modules/messaging"
 )
 
 func loadTLSConfig(certFile, keyFile string) (*tls.Config, error) {
@@ -30,7 +36,11 @@ func loadTLSConfig(certFile, keyFile string) (*tls.Config, error) {
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	cfg := config.LoadSMTPConfig()
+	cfg, err := config.LoadSMTPConfig()
+	if err != nil {
+		logger.Error("smtp-ingress configuration validation failed", "error", err)
+		os.Exit(1)
+	}
 
 	mailer, err := mta.NewFromEnv()
 	if err != nil {
@@ -44,11 +54,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	dataFile := strings.TrimSpace(os.Getenv("SENDIT_DATA_FILE"))
+	if dataFile == "" {
+		dataFile = strings.TrimSpace(os.Getenv("SENDIT_STATE_FILE"))
+	}
+	msgStore := messaging.NewPersistentStore(1000, dataFile)
+
 	submitUseCase := usecase.NewSMTPSubmissionUseCase(
 		guard.NewHTTPClient(cfg.GuardEngineURL),
 		mailer,
 		logger,
-	)
+	).WithQuarantineStore(msgStore)
+
 	srv := smtpapi.NewServer(
 		apikey.NewFromEnv(),
 		submitUseCase,
@@ -58,20 +75,43 @@ func main() {
 		logger,
 	)
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	connSem := make(chan struct{}, 512)
+	serveConn := func(c net.Conn, implicitTLS bool) {
+		select {
+		case connSem <- struct{}{}:
+			go func() {
+				defer func() { <-connSem }()
+				srv.HandleConn(c, implicitTLS)
+			}()
+		default:
+			_, _ = c.Write([]byte("421 4.3.2 Too many concurrent SMTP connections, retry later\r\n"))
+			_ = c.Close()
+		}
+	}
+
+	var tlsLn net.Listener
 	if cfg.ImplicitTLSAddr != "" && tlsCfg != nil {
+		var lnErr error
+		tlsLn, lnErr = tls.Listen("tcp", cfg.ImplicitTLSAddr, tlsCfg)
+		if lnErr != nil {
+			logger.Error("failed to bind implicit TLS SMTP port", "addr", cfg.ImplicitTLSAddr, "error", lnErr)
+			os.Exit(1)
+		}
 		go func() {
-			tlsLn, lnErr := tls.Listen("tcp", cfg.ImplicitTLSAddr, tlsCfg)
-			if lnErr != nil {
-				logger.Error("failed to bind implicit TLS SMTP port", "addr", cfg.ImplicitTLSAddr, "error", lnErr)
-				return
-			}
 			logger.Info("Send-It Go smtp-ingress Implicit TLS (SMTPS) listening", "addr", cfg.ImplicitTLSAddr)
 			for {
 				c, accErr := tlsLn.Accept()
 				if accErr != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					time.Sleep(50 * time.Millisecond)
 					continue
 				}
-				go srv.HandleConn(c, true)
+				serveConn(c, true)
 			}
 		}()
 	}
@@ -81,6 +121,15 @@ func main() {
 		logger.Error("failed to listen on SMTP address", "addr", cfg.ListenAddr, "error", err)
 		os.Exit(1)
 	}
+	go func() {
+		<-ctx.Done()
+		logger.Info("shutting down smtp-ingress gracefully")
+		_ = ln.Close()
+		if tlsLn != nil {
+			_ = tlsLn.Close()
+		}
+	}()
+
 	logger.Info("Send-It Go smtp-ingress listening",
 		"addr", cfg.ListenAddr,
 		"guard_url", cfg.GuardEngineURL,
@@ -92,8 +141,12 @@ func main() {
 	for {
 		conn, acceptErr := ln.Accept()
 		if acceptErr != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		go srv.HandleConn(conn, false)
+		serveConn(conn, false)
 	}
 }

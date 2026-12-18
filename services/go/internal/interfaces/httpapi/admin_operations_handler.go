@@ -366,7 +366,7 @@ func (s *Server) handleAdminSetIPStatus(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminRBLCheck(w http.ResponseWriter, r *http.Request) {
-	admin, _, ok := s.authenticateAdmin(w, r, "admin:mta:read", false)
+	admin, sess, ok := s.authenticateAdmin(w, r, "admin:mta:read", false)
 	if !ok {
 		return
 	}
@@ -375,9 +375,16 @@ func (s *Server) handleAdminRBLCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Field 'target' (IPv4 or domain) is required.")
 		return
 	}
-	if req.AutoDrain && !s.rbac.Check(admin.RoleIDs, admin.DenyPermissions, "admin:mta:manage") {
-		writeError(w, http.StatusForbidden, "rbac_permission_denied", "auto_drain requires admin:mta:manage permission.")
-		return
+	if req.AutoDrain {
+		if !s.rbac.Check(admin.RoleIDs, admin.DenyPermissions, "admin:mta:manage") {
+			writeError(w, http.StatusForbidden, "rbac_permission_denied", "auto_drain requires admin:mta:manage permission.")
+			return
+		}
+		if !s.adminAuth.IsStepUpFresh(sess) {
+			w.Header().Set("X-Auth-Required-Action", "STEP_UP_MFA")
+			writeError(w, http.StatusForbidden, "step_up_mfa_required", "Fresh Step-Up MFA is required for auto_drain.")
+			return
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
@@ -462,7 +469,7 @@ func (s *Server) handleAdminOverrideSubscription(w http.ResponseWriter, r *http.
 	var sub billing.Subscription
 	var err error
 	if strings.TrimSpace(req.PlanCode) != "" {
-		sub, err = s.billing.SetSubscription(wsID, req.PlanCode, req.Currency, req.Gateway)
+		sub, err = s.billing.AdminSetSubscription(wsID, req.PlanCode, req.Currency, req.Gateway)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "billing_error", err.Error())
 			return

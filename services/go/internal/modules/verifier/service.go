@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/send-it/sendit-core/internal/infrastructure/netguard"
 )
 
 var disposableDomains = map[string]bool{
@@ -124,7 +126,14 @@ func (e *Engine) Verify(ctx context.Context, rawEmail string, runSMTPProbe bool)
 		return res
 	}
 	sort.Slice(mxs, func(i, j int) bool { return mxs[i].Pref < mxs[j].Pref })
+	// RFC 7505 Null MX ("MX 0 ."): domain explicitly accepts no mail — never strip "." to "" and dial localhost :25!
 	mxHost := strings.TrimSuffix(strings.TrimSpace(mxs[0].Host), ".")
+	if mxHost == "" {
+		res.Verdict = "undeliverable"
+		res.RiskScore = 98
+		res.RFCStatusCode = "5.1.2"
+		return res
+	}
 	res.Checks.MXValid = true
 	res.MXHost = mxHost
 
@@ -162,6 +171,10 @@ func (e *Engine) Verify(ctx context.Context, rawEmail string, runSMTPProbe bool)
 	res.RFCStatusCode = probe.RFCStatus
 
 	switch {
+	case !probe.Deliverable && strings.HasPrefix(probe.RFCStatus, "4."):
+		// 4xx greylisting / temporary deferral is unknown, not permanently undeliverable.
+		res.Verdict = "unknown"
+		res.RiskScore = 50
 	case !probe.Deliverable:
 		res.Verdict = "undeliverable"
 		res.RiskScore = 98
@@ -182,19 +195,29 @@ func (e *Engine) Verify(ctx context.Context, rawEmail string, runSMTPProbe bool)
 }
 
 func (e *Engine) defaultSMTPProbe(ctx context.Context, mxHost, targetEmail string) (SMTPProbeResult, error) {
-	dialer := &net.Dialer{Timeout: 3 * time.Second}
+	if strings.TrimSpace(mxHost) == "" {
+		return SMTPProbeResult{}, fmt.Errorf("empty MX host")
+	}
+	dialer := netguard.NewSafeDialer(3 * time.Second)
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(mxHost, "25"))
 	if err != nil {
 		return SMTPProbeResult{}, err
 	}
-	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+	}
 
 	client, err := smtp.NewClient(conn, mxHost)
 	if err != nil {
 		_ = conn.Close()
 		return SMTPProbeResult{}, err
 	}
-	defer func() { _ = client.Quit() }()
+	defer func() {
+		_ = client.Quit()
+		_ = client.Close()
+	}()
 
 	if err := client.Hello(e.HeloHostname); err != nil {
 		return SMTPProbeResult{}, err

@@ -70,7 +70,7 @@ func (s *Server) handleUpdatePreferenceConfig(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleMintPreferenceToken(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticate(w, r, "")
+	principal, ok := s.authenticate(w, r, "campaigns:write")
 	if !ok {
 		return
 	}
@@ -150,7 +150,7 @@ func (s *Server) handleListEngagementContacts(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleRecordEngagementEvent(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticate(w, r, "")
+	principal, ok := s.authenticate(w, r, "campaigns:write")
 	if !ok {
 		return
 	}

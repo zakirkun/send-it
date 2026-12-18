@@ -169,20 +169,14 @@ func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
+// authenticateDomainAdmin exclusively requires an internal admin session with dynamic RBAC + optional Step-Up MFA.
+// Customer API keys or customer sessions can NEVER access /v1/admin/domains* routes.
 func (s *Server) authenticateDomainAdmin(w http.ResponseWriter, r *http.Request, rbacPerm string, requireStepUp bool) (string, bool) {
-	hdr := r.Header.Get("Authorization")
-	if strings.HasPrefix(strings.TrimPrefix(hdr, "Bearer "), "admtok_") {
-		adm, _, ok := s.authenticateAdmin(w, r, rbacPerm, requireStepUp)
-		if !ok {
-			return "", false
-		}
-		return adm.Email, true
-	}
-	p, ok := s.authenticate(w, r, "admin:domains")
+	adm, _, ok := s.authenticateAdmin(w, r, rbacPerm, requireStepUp)
 	if !ok {
 		return "", false
 	}
-	return p.KeyPrefix, true
+	return adm.Email, true
 }
 
 func (s *Server) handleAdminListDomains(w http.ResponseWriter, r *http.Request) {

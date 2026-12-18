@@ -240,12 +240,76 @@ func (m *Manager) seedDefaults() {
 
 // --- Kill Switch Methods ---
 
+func cloneKillSwitch(ks *KillSwitch) KillSwitch {
+	if ks == nil {
+		return KillSwitch{}
+	}
+	cp := *ks
+	if ks.TargetDomains != nil {
+		cp.TargetDomains = append([]string(nil), ks.TargetDomains...)
+	}
+	return cp
+}
+
+func cloneFlag(f *FeatureFlag) FeatureFlag {
+	if f == nil {
+		return FeatureFlag{}
+	}
+	cp := *f
+	if f.TargetWorkspaces != nil {
+		cp.TargetWorkspaces = append([]string(nil), f.TargetWorkspaces...)
+	}
+	if f.TargetTiers != nil {
+		cp.TargetTiers = append([]string(nil), f.TargetTiers...)
+	}
+	if f.TargetPlans != nil {
+		cp.TargetPlans = append([]string(nil), f.TargetPlans...)
+	}
+	return cp
+}
+
+func cloneAnyMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		switch tv := v.(type) {
+		case []string:
+			dst[k] = append([]string(nil), tv...)
+		case []any:
+			cp := make([]any, len(tv))
+			copy(cp, tv)
+			dst[k] = cp
+		case map[string]any:
+			dst[k] = cloneAnyMap(tv)
+		default:
+			dst[k] = v
+		}
+	}
+	return dst
+}
+
+func cloneApproval(a *ApprovalRequest) ApprovalRequest {
+	if a == nil {
+		return ApprovalRequest{}
+	}
+	cp := *a
+	cp.BeforeSnapshot = cloneAnyMap(a.BeforeSnapshot)
+	cp.AfterPayload = cloneAnyMap(a.AfterPayload)
+	if a.ResolvedAt != nil {
+		t := *a.ResolvedAt
+		cp.ResolvedAt = &t
+	}
+	return cp
+}
+
 func (m *Manager) ListKillSwitches() []KillSwitch {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]KillSwitch, 0, len(m.killSwitches))
 	for _, ks := range m.killSwitches {
-		out = append(out, *ks)
+		out = append(out, cloneKillSwitch(ks))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out
@@ -258,7 +322,7 @@ func (m *Manager) GetKillSwitch(key string) (KillSwitch, bool) {
 	if !ok {
 		return KillSwitch{}, false
 	}
-	return *ks, true
+	return cloneKillSwitch(ks), true
 }
 
 func (m *Manager) ActiveKillSwitchCount() int {
@@ -295,7 +359,7 @@ func (m *Manager) SetKillSwitch(key string, active bool, targetDomains []string,
 	ks.TicketRef = strings.TrimSpace(ticketRef)
 	ks.UpdatedBy = actor
 	ks.UpdatedAt = time.Now().UTC()
-	return *ks, nil
+	return cloneKillSwitch(ks), nil
 }
 
 // CheckSendAllowed evaluates live emergency kill switches on every outbound message.
@@ -339,7 +403,7 @@ func (m *Manager) ListFlags() []FeatureFlag {
 	cutoff := time.Now().UTC().AddDate(0, 0, -90)
 	out := make([]FeatureFlag, 0, len(m.flags))
 	for _, f := range m.flags {
-		cp := *f
+		cp := cloneFlag(f)
 		cp.IsStale = cp.UpdatedAt.Before(cutoff)
 		out = append(out, cp)
 	}
@@ -665,11 +729,22 @@ func (m *Manager) CreateApproval(req ApprovalRequest) (ApprovalRequest, error) {
 	if req.ExpiresAt.IsZero() {
 		req.ExpiresAt = now.Add(24 * time.Hour)
 	}
-	cp := req
+	cp := cloneApproval(&req)
 	m.mu.Lock()
 	m.approvals[cp.ID] = &cp
 	m.mu.Unlock()
-	return cp, nil
+	return cloneApproval(&cp), nil
+}
+
+// GetApproval returns a deep copy of a single Four-Eyes approval request.
+func (m *Manager) GetApproval(approvalID string) (ApprovalRequest, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	a, ok := m.approvals[strings.TrimSpace(approvalID)]
+	if !ok {
+		return ApprovalRequest{}, false
+	}
+	return cloneApproval(a), true
 }
 
 func (m *Manager) ListApprovals(statusFilter string) []ApprovalRequest {
@@ -685,7 +760,7 @@ func (m *Manager) ListApprovals(statusFilter string) []ApprovalRequest {
 		if st != "" && st != "all" && strings.ToLower(a.Status) != st {
 			continue
 		}
-		out = append(out, *a)
+		out = append(out, cloneApproval(a))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
@@ -718,7 +793,7 @@ func (m *Manager) Approve(approvalID, checkerEmail, note string) (ApprovalReques
 	a.CheckerEmail = strings.TrimSpace(checkerEmail)
 	a.CheckerNote = strings.TrimSpace(note)
 	a.ResolvedAt = &now
-	return *a, nil
+	return cloneApproval(a), nil
 }
 
 func (m *Manager) Reject(approvalID, checkerEmail, note string) (ApprovalRequest, error) {
@@ -736,7 +811,7 @@ func (m *Manager) Reject(approvalID, checkerEmail, note string) (ApprovalRequest
 	a.CheckerEmail = strings.TrimSpace(checkerEmail)
 	a.CheckerNote = strings.TrimSpace(note)
 	a.ResolvedAt = &now
-	return *a, nil
+	return cloneApproval(a), nil
 }
 
 func nonEmpty(v, fallback string) string {

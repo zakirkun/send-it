@@ -84,22 +84,25 @@ func (s *Server) handleAdvanceIPWarmup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDrainIP(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authenticate(w, r, "domains:manage"); !ok {
+	principal, ok := s.authenticate(w, r, "domains:manage")
+	if !ok {
 		return
 	}
-	rec, err := s.ipPools.SetStatus(r.PathValue("ip"), "draining")
+	rec, err := s.ipPools.SetStatusForWorkspace(principal.WorkspaceID, r.PathValue("ip"), "draining")
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 		return
 	}
+	s.enterprise.AppendAudit(principal.WorkspaceID, principal.KeyPrefix, "ip_pool.drained", rec.IP, "Dedicated IP drained by workspace")
 	writeJSON(w, http.StatusOK, rec)
 }
 
 func (s *Server) handleExportKumoConfig(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authenticate(w, r, ""); !ok {
+	principal, ok := s.authenticate(w, r, "domains:manage")
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.ipPools.ExportKumoMTAPolicy())
+	writeJSON(w, http.StatusOK, s.ipPools.ExportKumoMTAPolicyForWorkspace(principal.WorkspaceID))
 }
 
 func (s *Server) handleRBLCheck(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +122,8 @@ func (s *Server) handleRBLCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	if report.ListedCount > 0 {
 		if report.TargetType == "ipv4" {
-			_, _ = s.ipPools.SetStatus(report.Target, "blacklisted")
+			// Only update status if the checked IP is a dedicated IP owned by this workspace (prevent cross-tenant DoS).
+			_, _ = s.ipPools.SetStatusForWorkspace(principal.WorkspaceID, report.Target, "blacklisted")
 		}
 		s.webhooks.Emit(principal.WorkspaceID, "guard.rbl_alert", map[string]any{
 			"target":       report.Target,
@@ -318,11 +322,21 @@ func (s *Server) handleIssueSubAccountKey(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, "not_found", "Sub-account workspace not found.")
 		return
 	}
-	meta, plaintext, err := s.apiKeys.IssueKey(sub.ID, "T1", sub.Name+" Primary Key", "api", "sk_live_", []string{"*"}, nil)
+	// Never escalate sub-account tier above the parent workspace's current Trust Tier.
+	subTier := "T1"
+	if principal.TrustTier == "T0" {
+		subTier = "T0"
+	}
+	subScopes := append([]string(nil), principal.Scopes...)
+	if len(subScopes) == 0 {
+		subScopes = []string{"emails:send", "emails:read", "guard:check"}
+	}
+	meta, plaintext, err := s.apiKeys.IssueKey(sub.ID, subTier, sub.Name+" Primary Key", "api", "sk_live_", subScopes, nil)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "key_error", err.Error())
 		return
 	}
+	s.enterprise.AppendAudit(principal.WorkspaceID, principal.KeyPrefix, "workspace.subaccount_key_issued", sub.ID, "Tier="+subTier)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"workspace": sub,
 		"key":       meta,

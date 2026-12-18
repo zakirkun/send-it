@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+import hmac
+import os
+
+from fastapi import FastAPI, Header, HTTPException
 
 from src.application.dto.adjudication_dto import HealthCheckResponseDto
 from src.application.usecases.adjudicate_quarantine_usecase import AdjudicateQuarantineUseCase
@@ -14,8 +17,16 @@ from src.interfaces.http.schemas import (
 )
 
 
-def create_app(usecase: AdjudicateQuarantineUseCase | None = None) -> FastAPI:
+def create_app(
+    usecase: AdjudicateQuarantineUseCase | None = None,
+    internal_token: str | None = None,
+) -> FastAPI:
     adjudicate_usecase = usecase or build_adjudicate_quarantine_usecase()
+    expected_token = (
+        internal_token
+        if internal_token is not None
+        else os.getenv("INTERNAL_ADJUDICATOR_TOKEN", "").strip()
+    )
     application = FastAPI(
         title="Send-It Async AI Quarantine Adjudicator",
         version="1.0.0",
@@ -26,7 +37,14 @@ def create_app(usecase: AdjudicateQuarantineUseCase | None = None) -> FastAPI:
         return HealthCheckHttpResponse.from_dto(HealthCheckResponseDto())
 
     @application.post("/internal/v1/adjudicate", response_model=AdjudicateEmailHttpResponse)
-    def adjudicate_endpoint(req: AdjudicateEmailHttpRequest) -> AdjudicateEmailHttpResponse:
+    def adjudicate_endpoint(
+        req: AdjudicateEmailHttpRequest,
+        x_internal_token: str | None = Header(default=None),
+    ) -> AdjudicateEmailHttpResponse:
+        if expected_token:
+            provided = (x_internal_token or "").strip()
+            if not hmac.compare_digest(provided, expected_token):
+                raise HTTPException(status_code=401, detail="invalid internal service token")
         result_dto = adjudicate_usecase.execute(req.to_dto())
         return AdjudicateEmailHttpResponse.from_dto(result_dto)
 

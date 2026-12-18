@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -9,6 +10,25 @@ import (
 	"github.com/send-it/sendit-core/internal/application/dto"
 	"github.com/send-it/sendit-core/internal/modules/governance"
 )
+
+func requiredPermissionForApprovalAction(actionType string) string {
+	switch strings.TrimSpace(actionType) {
+	case "killswitch.toggle":
+		return "admin:killswitch:execute"
+	case "guard_rule.enforce":
+		return "admin:guard_rules:manage"
+	case "suppression.delist":
+		return "admin:guard_rules:manage"
+	case "workspace.unfreeze":
+		return "admin:guard:unfreeze"
+	case "billing.override":
+		return "admin:billing:manage"
+	case "rbac.elevate":
+		return "admin:rbac:manage"
+	default:
+		return ""
+	}
+}
 
 func (s *Server) registerAdminGovernanceRoutes(mux *http.ServeMux) {
 	// 1. Maker-Checker (Four-Eyes Approval Queue)
@@ -58,6 +78,15 @@ func (s *Server) handleAdminCreateApproval(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed approval request JSON.")
 		return
 	}
+	targetPerm := requiredPermissionForApprovalAction(req.ActionType)
+	if targetPerm == "" {
+		writeError(w, http.StatusBadRequest, "invalid_action_type", "Unsupported Four-Eyes action_type: "+req.ActionType)
+		return
+	}
+	if !s.rbac.Check(admin.RoleIDs, admin.DenyPermissions, targetPerm) {
+		writeError(w, http.StatusForbidden, "rbac_permission_denied", "Maker lacks required target permission: "+targetPerm)
+		return
+	}
 	created, err := s.governance.CreateApproval(governance.ApprovalRequest{
 		ActionType:     req.ActionType,
 		TargetResource: req.TargetResource,
@@ -86,6 +115,16 @@ func (s *Server) handleAdminApproveRequest(w http.ResponseWriter, r *http.Reques
 	var req dto.ApprovalDecisionNoteRequest
 	_ = decodeJSON(r, &req)
 
+	// Verify Checker also holds the target mutation permission before approving & executing.
+	if pending, exists := s.governance.GetApproval(id); exists {
+		if targetPerm := requiredPermissionForApprovalAction(pending.ActionType); targetPerm != "" {
+			if !s.rbac.Check(checker.RoleIDs, checker.DenyPermissions, targetPerm) {
+				writeError(w, http.StatusForbidden, "rbac_permission_denied", "Checker lacks required target permission: "+targetPerm)
+				return
+			}
+		}
+	}
+
 	approved, err := s.governance.Approve(id, checker.Email, req.Note)
 	if err != nil {
 		if strings.Contains(err.Error(), "self_approval_forbidden") {
@@ -97,7 +136,7 @@ func (s *Server) handleAdminApproveRequest(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	execResult := s.executeApprovedMutation(approved, checker.Email)
+	execResult := s.executeApprovedMutation(r.Context(), approved, checker.Email)
 	s.enterprise.AppendAudit(platformAdminAuditScope, checker.Email, "admin.approval.executed", approved.ID,
 		"Maker="+approved.MakerEmail+" Action="+approved.ActionType+" Target="+approved.TargetResource+" Result="+execResult)
 
@@ -107,18 +146,28 @@ func (s *Server) handleAdminApproveRequest(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-func (s *Server) executeApprovedMutation(a governance.ApprovalRequest, checkerEmail string) string {
+func extractStringSlice(v any) []string {
+	switch raw := v.(type) {
+	case []string:
+		return append([]string(nil), raw...)
+	case []any:
+		out := make([]string, 0, len(raw))
+		for _, item := range raw {
+			if str, ok := item.(string); ok && strings.TrimSpace(str) != "" {
+				out = append(out, strings.TrimSpace(str))
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func (s *Server) executeApprovedMutation(ctx context.Context, a governance.ApprovalRequest, checkerEmail string) string {
 	switch a.ActionType {
 	case "killswitch.toggle":
 		active, _ := a.AfterPayload["active"].(bool)
-		var domains []string
-		if raw, ok := a.AfterPayload["target_domains"].([]any); ok {
-			for _, v := range raw {
-				if str, ok := v.(string); ok {
-					domains = append(domains, str)
-				}
-			}
-		}
+		domains := extractStringSlice(a.AfterPayload["target_domains"])
 		actor := a.MakerEmail + " + " + checkerEmail
 		if _, err := s.governance.SetKillSwitch(a.TargetResource, active, domains, a.Reason, a.TicketRef, actor); err != nil {
 			return "error: " + err.Error()
@@ -144,9 +193,36 @@ func (s *Server) executeApprovedMutation(a governance.ApprovalRequest, checkerEm
 		curr, _ := a.AfterPayload["currency"].(string)
 		gw, _ := a.AfterPayload["gateway"].(string)
 		if plan != "" {
-			_, _ = s.billing.SetSubscription(a.TargetResource, plan, curr, gw)
+			_, _ = s.billing.AdminSetSubscription(a.TargetResource, plan, curr, gw)
 		}
 		return "billing_override_applied:" + a.TargetResource
+
+	case "suppression.delist":
+		wsID := strings.TrimSpace(asString(a.AfterPayload["workspace_id"]))
+		email := strings.TrimSpace(asString(a.AfterPayload["email"]))
+		if email == "" {
+			email = a.TargetResource
+		}
+		existing, found := s.messages.GetSuppression(wsID, email)
+		if !found {
+			return "error: suppression entry not found"
+		}
+		if strings.EqualFold(existing.Reason, "spam_trap") {
+			return "error: spam_trap_protected"
+		}
+		s.messages.RemoveSuppression(wsID, email)
+		_ = s.guard.RemoveSuppression(ctx, wsID, email)
+		return "suppression_delisted:" + wsID + ":" + email
+
+	case "rbac.elevate":
+		roles := extractStringSlice(a.AfterPayload["role_ids"])
+		if len(roles) == 0 {
+			return "error: role_ids required"
+		}
+		if _, err := s.adminAuth.UpdateAdminAccess(a.TargetResource, roles, nil, nil); err != nil {
+			return "error: " + err.Error()
+		}
+		return "rbac_elevated:" + a.TargetResource
 
 	default:
 		return "recorded_governance_approval"
@@ -440,6 +516,7 @@ func (s *Server) handleAdminAddGlobalSuppression(w http.ResponseWriter, r *http.
 		wsID = "ws_demo_01"
 	}
 	entry := s.messages.AddSuppression(wsID, req.Email, req.Reason, req.RFCStatus)
+	_ = s.guard.AddSuppression(r.Context(), wsID, entry.Email, entry.Reason)
 	s.enterprise.AppendAudit(platformAdminAuditScope, admin.Email, "admin.suppression.added", entry.Email,
 		"Workspace="+wsID+" Reason="+entry.Reason)
 	writeJSON(w, http.StatusCreated, entry)
@@ -470,6 +547,7 @@ func (s *Server) handleAdminDelistGlobalSuppression(w http.ResponseWriter, r *ht
 		return
 	}
 	s.messages.RemoveSuppression(req.WorkspaceID, req.Email)
+	_ = s.guard.RemoveSuppression(r.Context(), req.WorkspaceID, existing.Email)
 	s.enterprise.AppendAudit(platformAdminAuditScope, admin.Email, "admin.suppression.delisted", existing.Email,
 		"Workspace="+req.WorkspaceID+" PrevReason="+existing.Reason+" Justification="+req.Reason)
 	writeJSON(w, http.StatusOK, map[string]any{"delisted": true, "email": existing.Email, "workspace_id": req.WorkspaceID})

@@ -188,10 +188,11 @@ func (e *Engine) seedDefaults() {
 }
 
 // Check evaluates dynamic RBAC with Explicit Deny > Explicit Allow > Default Deny semantics.
+// Fails closed on empty required permission.
 func (e *Engine) Check(roleIDs, explicitDeny []string, required string) bool {
 	req := strings.TrimSpace(required)
 	if req == "" {
-		return true
+		return false
 	}
 	// 1. Explicit Deny ALWAYS overrides any role allow (even super_admin *)
 	for _, deny := range explicitDeny {
@@ -252,12 +253,54 @@ func permMatches(pattern, target string) bool {
 
 // --- Dynamic Role CRUD ---
 
+func cloneRole(r *Role) Role {
+	if r == nil {
+		return Role{}
+	}
+	cp := *r
+	if r.Permissions != nil {
+		cp.Permissions = append([]string(nil), r.Permissions...)
+	}
+	return cp
+}
+
+func isValidRolePermission(p string) bool {
+	if p == "*" {
+		// Global superadmin wildcard "*" is reserved exclusively for built-in role_super_admin.
+		return false
+	}
+	for _, def := range AllPermissions {
+		if def.Code == p {
+			return true
+		}
+	}
+	if strings.HasSuffix(p, ":*") && strings.HasPrefix(p, "admin:") {
+		prefix := strings.TrimSuffix(p, "*")
+		for _, def := range AllPermissions {
+			if strings.HasPrefix(def.Code, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func validateRolePermissions(perms []string) ([]string, error) {
+	cleaned := dedupeStrings(perms)
+	for _, p := range cleaned {
+		if !isValidRolePermission(p) {
+			return nil, errors.New("invalid or disallowed permission code: " + p)
+		}
+	}
+	return cleaned, nil
+}
+
 func (e *Engine) ListRoles() []Role {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	out := make([]Role, 0, len(e.roles))
 	for _, r := range e.roles {
-		out = append(out, *r)
+		out = append(out, cloneRole(r))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
 	return out
@@ -267,6 +310,10 @@ func (e *Engine) CreateRole(slug, name, description string, permissions []string
 	cleanSlug := strings.ToLower(strings.TrimSpace(slug))
 	if cleanSlug == "" || strings.TrimSpace(name) == "" {
 		return Role{}, errors.New("role slug and name are required")
+	}
+	validPerms, err := validateRolePermissions(permissions)
+	if err != nil {
+		return Role{}, err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -280,15 +327,23 @@ func (e *Engine) CreateRole(slug, name, description string, permissions []string
 		Slug:        cleanSlug,
 		Name:        strings.TrimSpace(name),
 		Description: strings.TrimSpace(description),
-		Permissions: dedupeStrings(permissions),
+		Permissions: validPerms,
 		IsSystem:    false,
 		UpdatedAt:   time.Now().UTC(),
 	}
 	e.roles[r.ID] = r
-	return *r, nil
+	return cloneRole(r), nil
 }
 
 func (e *Engine) UpdateRole(roleID, name, description string, permissions []string) (Role, error) {
+	var validPerms []string
+	if permissions != nil {
+		var err error
+		validPerms, err = validateRolePermissions(permissions)
+		if err != nil {
+			return Role{}, err
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r, ok := e.roles[roleID]
@@ -305,10 +360,10 @@ func (e *Engine) UpdateRole(roleID, name, description string, permissions []stri
 		r.Description = strings.TrimSpace(description)
 	}
 	if permissions != nil {
-		r.Permissions = dedupeStrings(permissions)
+		r.Permissions = validPerms
 	}
 	r.UpdatedAt = time.Now().UTC()
-	return *r, nil
+	return cloneRole(r), nil
 }
 
 func (e *Engine) DeleteRole(roleID string) error {
@@ -344,7 +399,9 @@ func (e *Engine) ListAllMenus() []MenuItem {
 }
 
 func (e *Engine) UpsertMenu(item MenuItem) (MenuItem, error) {
-	if strings.TrimSpace(item.Key) == "" || strings.TrimSpace(item.Label) == "" {
+	item.Key = strings.TrimSpace(item.Key)
+	item.Label = strings.TrimSpace(item.Label)
+	if item.Key == "" || item.Label == "" {
 		return MenuItem{}, errors.New("menu key and label are required")
 	}
 	if item.ID == "" {
@@ -353,8 +410,16 @@ func (e *Engine) UpsertMenu(item MenuItem) (MenuItem, error) {
 	if item.GroupLabel == "" {
 		item.GroupLabel = "Custom"
 	}
+	item.Route = strings.TrimSpace(item.Route)
 	if item.Route == "" {
 		item.Route = "/admin#" + item.Key
+	}
+	// Prevent javascript:/external URL injection in SDUI menu routes.
+	if !strings.HasPrefix(item.Route, "/admin") || strings.ContainsAny(item.Route, " \t\r\n<>\"'") {
+		return MenuItem{}, errors.New("menu route must be a relative /admin path")
+	}
+	if strings.TrimSpace(item.RequiredPermission) == "" {
+		item.RequiredPermission = "admin:overview:read"
 	}
 	if item.Icon == "" {
 		item.Icon = "box"

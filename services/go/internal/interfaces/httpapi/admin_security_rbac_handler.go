@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/send-it/sendit-core/internal/application/dto"
 	"github.com/send-it/sendit-core/internal/modules/adminauth"
@@ -246,6 +247,16 @@ func (s *Server) handleAdminCreateRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed role JSON.")
 		return
 	}
+	for _, perm := range req.Permissions {
+		p := strings.TrimSpace(perm)
+		if p == "" {
+			continue
+		}
+		if p == "*" || !s.rbac.Check(admin.RoleIDs, admin.DenyPermissions, p) {
+			writeError(w, http.StatusForbidden, "rbac_escalation_forbidden", "Cannot grant permission '"+p+"' not held by caller.")
+			return
+		}
+	}
 	role, err := s.rbac.CreateRole(req.Slug, req.Name, req.Description, req.Permissions)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "rbac_error", err.Error())
@@ -264,6 +275,16 @@ func (s *Server) handleAdminUpdateRole(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed role update JSON.")
 		return
+	}
+	for _, perm := range req.Permissions {
+		p := strings.TrimSpace(perm)
+		if p == "" {
+			continue
+		}
+		if p == "*" || !s.rbac.Check(admin.RoleIDs, admin.DenyPermissions, p) {
+			writeError(w, http.StatusForbidden, "rbac_escalation_forbidden", "Cannot grant permission '"+p+"' not held by caller.")
+			return
+		}
 	}
 	role, err := s.rbac.UpdateRole(r.PathValue("id"), req.Name, req.Description, req.Permissions)
 	if err != nil {
@@ -453,7 +474,7 @@ func (s *Server) handleAdminImpersonateTenant(w http.ResponseWriter, r *http.Req
 	if !req.ReadOnly {
 		scopes = []string{"emails:read", "guard:check", "domains:manage", "guard:manage"}
 	}
-	_, jitToken, err := s.apiKeys.IssueKey(targetWS, "T2", "JIT Impersonation "+rec.TicketRef+" ("+admin.Email+")", "api", "sk_test_", scopes, nil)
+	_, jitToken, err := s.apiKeys.IssueExpiringKey(targetWS, "T2", "JIT Impersonation "+rec.TicketRef+" ("+admin.Email+")", "api", "sk_test_", scopes, nil, 15*time.Minute)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "key_error", err.Error())
 		return

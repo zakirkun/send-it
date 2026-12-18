@@ -110,6 +110,41 @@ func maxInt(a, b int) int {
 	return b
 }
 
+func cloneIP(rec *IPAddress) IPAddress {
+	if rec == nil {
+		return IPAddress{}
+	}
+	cp := *rec
+	if rec.Warmup != nil {
+		w := *rec.Warmup
+		if rec.Warmup.ISPDailyCaps != nil {
+			w.ISPDailyCaps = make(map[string]int, len(rec.Warmup.ISPDailyCaps))
+			for k, v := range rec.Warmup.ISPDailyCaps {
+				w.ISPDailyCaps[k] = v
+			}
+		}
+		if rec.Warmup.ISPSentToday != nil {
+			w.ISPSentToday = make(map[string]int, len(rec.Warmup.ISPSentToday))
+			for k, v := range rec.Warmup.ISPSentToday {
+				w.ISPSentToday[k] = v
+			}
+		}
+		cp.Warmup = &w
+	}
+	return cp
+}
+
+// Get returns a deep-cloned IPAddress record if it exists.
+func (m *Manager) Get(ipAddr string) (IPAddress, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, ok := m.ips[strings.TrimSpace(ipAddr)]
+	if !ok {
+		return IPAddress{}, false
+	}
+	return cloneIP(rec), true
+}
+
 // ProvisionDedicatedIP assigns a dedicated IPv4 address with an automated 30-day KumoMTA warmup schedule.
 func (m *Manager) ProvisionDedicatedIP(workspaceID, ipAddr, ptrHostname string, autoOverflow bool) (IPAddress, error) {
 	parsed := net.ParseIP(strings.TrimSpace(ipAddr))
@@ -144,7 +179,7 @@ func (m *Manager) ProvisionDedicatedIP(workspaceID, ipAddr, ptrHostname string, 
 		UpdatedAt:       time.Now().UTC(),
 	}
 	m.ips[ipStr] = rec
-	return *rec, nil
+	return cloneIP(rec), nil
 }
 
 func (m *Manager) List(workspaceID string) []IPAddress {
@@ -153,7 +188,7 @@ func (m *Manager) List(workspaceID string) []IPAddress {
 	out := make([]IPAddress, 0, len(m.ips))
 	for _, rec := range m.ips {
 		if rec.WorkspaceID == "" || rec.WorkspaceID == workspaceID {
-			out = append(out, *rec)
+			out = append(out, cloneIP(rec))
 		}
 	}
 	return out
@@ -165,7 +200,7 @@ func (m *Manager) ListAll() []IPAddress {
 	defer m.mu.RUnlock()
 	out := make([]IPAddress, 0, len(m.ips))
 	for _, rec := range m.ips {
-		out = append(out, *rec)
+		out = append(out, cloneIP(rec))
 	}
 	return out
 }
@@ -179,7 +214,7 @@ func (m *Manager) AdvanceWarmupDayAdmin(ipAddr string) (IPAddress, error) {
 		return IPAddress{}, errors.New("IP address not found")
 	}
 	if rec.Warmup == nil {
-		return *rec, nil
+		return cloneIP(rec), nil
 	}
 	nextDay := rec.Warmup.CurrentDay + 1
 	rec.Warmup = buildWarmupDay(nextDay, rec.Warmup.AutoOverflowEnabled)
@@ -188,7 +223,7 @@ func (m *Manager) AdvanceWarmupDayAdmin(ipAddr string) (IPAddress, error) {
 		rec.Warmup.Status = "completed"
 	}
 	rec.UpdatedAt = time.Now().UTC()
-	return *rec, nil
+	return cloneIP(rec), nil
 }
 
 // AllocateForSend enforces 30-day warmup per-ISP caps and automatically overflows to shared/SES pool.
@@ -243,7 +278,7 @@ func (m *Manager) AdvanceWarmupDay(workspaceID, ipAddr string) (IPAddress, error
 		return IPAddress{}, errors.New("dedicated IP not found")
 	}
 	if rec.Warmup == nil {
-		return *rec, nil
+		return cloneIP(rec), nil
 	}
 	nextDay := rec.Warmup.CurrentDay + 1
 	rec.Warmup = buildWarmupDay(nextDay, rec.Warmup.AutoOverflowEnabled)
@@ -252,16 +287,31 @@ func (m *Manager) AdvanceWarmupDay(workspaceID, ipAddr string) (IPAddress, error
 		rec.Warmup.Status = "completed"
 	}
 	rec.UpdatedAt = time.Now().UTC()
-	return *rec, nil
+	return cloneIP(rec), nil
+}
+
+// SetStatusForWorkspace enforces tenant ownership (only dedicated IPs owned by workspaceID may be mutated).
+func (m *Manager) SetStatusForWorkspace(workspaceID, ipAddr, status string) (IPAddress, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.ips[strings.TrimSpace(ipAddr)]
+	if !ok || rec.WorkspaceID == "" || rec.WorkspaceID != workspaceID {
+		return IPAddress{}, errors.New("dedicated IP not found in workspace")
+	}
+	return m.applyStatusLocked(rec, status), nil
 }
 
 func (m *Manager) SetStatus(ipAddr, status string) (IPAddress, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rec, ok := m.ips[ipAddr]
+	rec, ok := m.ips[strings.TrimSpace(ipAddr)]
 	if !ok {
 		return IPAddress{}, errors.New("IP not found")
 	}
+	return m.applyStatusLocked(rec, status), nil
+}
+
+func (m *Manager) applyStatusLocked(rec *IPAddress, status string) IPAddress {
 	rec.Status = status
 	if status == "blacklisted" {
 		rec.ReputationScore = 10
@@ -273,15 +323,29 @@ func (m *Manager) SetStatus(ipAddr, status string) (IPAddress, error) {
 		rec.SNDSColor = "green"
 	}
 	rec.UpdatedAt = time.Now().UTC()
-	return *rec, nil
+	return cloneIP(rec)
 }
 
-// ExportKumoMTAPolicy returns a JSON snapshot consumed by KumoMTA Lua shaping scripts.
+// ExportKumoMTAPolicyForWorkspace returns a tenant-scoped KumoMTA policy snapshot (shared + caller's dedicated IPs only).
+func (m *Manager) ExportKumoMTAPolicyForWorkspace(workspaceID string) map[string]any {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.exportPolicyLocked(workspaceID)
+}
+
+// ExportKumoMTAPolicy returns a global JSON snapshot consumed by Admin / KumoMTA Lua shaping scripts.
 func (m *Manager) ExportKumoMTAPolicy() map[string]any {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.exportPolicyLocked("")
+}
+
+func (m *Manager) exportPolicyLocked(workspaceFilter string) map[string]any {
 	pools := make(map[string][]map[string]any)
 	for _, rec := range m.ips {
+		if workspaceFilter != "" && rec.WorkspaceID != "" && rec.WorkspaceID != workspaceFilter {
+			continue
+		}
 		if rec.Status == "blacklisted" || rec.Status == "draining" {
 			continue
 		}
@@ -292,8 +356,12 @@ func (m *Manager) ExportKumoMTAPolicy() map[string]any {
 			"weight":       rec.ReputationScore,
 		}
 		if rec.Warmup != nil {
+			capsCopy := make(map[string]int, len(rec.Warmup.ISPDailyCaps))
+			for k, v := range rec.Warmup.ISPDailyCaps {
+				capsCopy[k] = v
+			}
 			entry["warmup_day"] = rec.Warmup.CurrentDay
-			entry["isp_daily_caps"] = rec.Warmup.ISPDailyCaps
+			entry["isp_daily_caps"] = capsCopy
 		}
 		pools[rec.PoolName] = append(pools[rec.PoolName], entry)
 	}

@@ -6,10 +6,17 @@ the fail-safe fallback when an external LLM gateway is unreachable.
 
 from __future__ import annotations
 
+import re
+
 from src.domain.entities import AdjudicationVerdict, QuarantineMessage, Recommendation
 
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_APK_LURE_RE = re.compile(
+    r"(?:\.apk\b|\b(?:download|instal|install|file|aplikasi)\s+apk\b|\bapk\s+(?:undangan|resi|tilang|faktur)\b)",
+    re.IGNORECASE,
+)
+
 HIGH_RISK_SIGNALS: tuple[str, ...] = (
-    "apk",
     "seed phrase",
     "perubahan tarif",
     "rekening anda terblokir",
@@ -33,7 +40,8 @@ class DeterministicAdjudicator:
     """Domain service classifying gray-zone quarantined outbound emails."""
 
     def evaluate(self, message: QuarantineMessage) -> AdjudicationVerdict:
-        corpus = f"{message.sender} {message.subject} {message.text_body} {message.html_body}".lower()
+        visible_html = _HTML_TAG_RE.sub(" ", message.html_body or "")
+        corpus = f"{message.sender} {message.subject} {message.text_body} {visible_html}".lower()
         risk_factors: list[str] = []
 
         if message.ai_phish_score >= 0.75:
@@ -42,6 +50,8 @@ class DeterministicAdjudicator:
             )
         if message.spam_score >= 7.0:
             risk_factors.append(f"Elevated L3 outbound spam score ({message.spam_score:.1f})")
+        if _APK_LURE_RE.search(corpus):
+            risk_factors.append("Detected high-risk lure phrase: 'malicious .apk lure'")
         for signal in HIGH_RISK_SIGNALS:
             if signal in corpus:
                 risk_factors.append(f"Detected high-risk lure phrase: '{signal}'")

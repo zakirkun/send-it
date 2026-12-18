@@ -1,4 +1,12 @@
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
+const rawApiUrl = (process.env.NEXT_PUBLIC_API_URL ?? "").trim().replace(/\/+$/, "");
+export const API_BASE =
+  rawApiUrl.length > 0
+    ? rawApiUrl
+    : process.env.NODE_ENV === "production"
+      ? ""
+      : "http://localhost:8080";
+export const IS_DEV_AUTH_ENABLED =
+  process.env.NEXT_PUBLIC_ENABLE_DEV_AUTH === "true" || process.env.NODE_ENV !== "production";
 
 export interface GuardSymbol {
   layer: string;
@@ -293,37 +301,7 @@ export const sendDomainTestEmail = (apiKey: string, id: string, to: string) =>
     body: JSON.stringify({ to }),
   });
 export const deleteDomain = (apiKey: string, id: string) =>
-  reqJSON<{ deleted: boolean }>(`/v1/domains/${id}`, apiKey, { method: "DELETE" });
-
-export const adminListDomains = (apiKey: string, statusFilter = "all") =>
-  reqJSON<{ stats: AdminDomainStats; items: SendingDomain[] }>(
-    `/v1/admin/domains?status=${encodeURIComponent(statusFilter)}`,
-    apiKey
-  );
-export const adminOverrideDNS = (apiKey: string, id: string, note: string) =>
-  reqJSON<SendingDomain>(`/v1/admin/domains/${id}/override-dns`, apiKey, {
-    method: "POST",
-    body: JSON.stringify({ note }),
-  });
-export const adminApproveDomain = (
-  apiKey: string,
-  id: string,
-  payload: { assigned_pool: string; review_notes: string; promote_trust_to_t1: boolean }
-) =>
-  reqJSON<{ domain: SendingDomain }>(`/v1/admin/domains/${id}/approve`, apiKey, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-export const adminRejectDomain = (apiKey: string, id: string, reason: string) =>
-  reqJSON<SendingDomain>(`/v1/admin/domains/${id}/reject`, apiKey, {
-    method: "POST",
-    body: JSON.stringify({ reason }),
-  });
-export const adminSuspendDomain = (apiKey: string, id: string, reason: string) =>
-  reqJSON<SendingDomain>(`/v1/admin/domains/${id}/suspend`, apiKey, {
-    method: "POST",
-    body: JSON.stringify({ reason }),
-  });
+  reqJSON<{ deleted: boolean }>(`/v1/domains/${encodeURIComponent(id)}`, apiKey, { method: "DELETE" });
 
 // Trust, Quarantine & Suppressions
 export const fetchTrust = (apiKey: string) =>

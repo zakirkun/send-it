@@ -64,10 +64,14 @@ export function CoachAlertsSdkTab({
   }, [load]);
 
   const generatedSnippet = useMemo(() => {
-    const keyHint = apiKey.startsWith("usrsess_") ? "sk_live_YOUR_API_KEY" : apiKey;
+    const keyHint =
+      !apiKey || apiKey.startsWith("usrsess_") ? "sk_live_YOUR_API_KEY" : apiKey;
+    const sdkBaseUrl =
+      API_BASE ||
+      (typeof window !== "undefined" ? window.location.origin : "https://api.send-it.io");
     switch (sdkLang) {
       case "curl":
-        return `curl -X POST ${API_BASE}/v1/emails \\
+        return `curl -X POST ${sdkBaseUrl}/v1/emails \\
   -H "Authorization: Bearer ${keyHint}" \\
   -H "Idempotency-Key: otp-$(date +%s)" \\
   -H "Content-Type: application/json" \\
@@ -82,9 +86,9 @@ export function CoachAlertsSdkTab({
       case "typescript":
         return `import { SendItClient } from "@send-it/sdk";
 
-const sendit = new SendItClient({ apiKey: "${keyHint}", baseUrl: "${API_BASE}" });
+const sendit = new SendItClient({ apiKey: "${keyHint}", baseUrl: "${sdkBaseUrl}" });
 
-const res = await fetch("${API_BASE}/v1/emails", {
+const res = await fetch("${sdkBaseUrl}/v1/emails", {
   method: "POST",
   headers: {
     Authorization: "Bearer ${keyHint}",
@@ -110,12 +114,12 @@ console.log(await res.json());`;
   "locale":      "${sdkLocale}",
   "variables":   map[string]any{"name": "Budi", "otp_code": "492810"},
 }
-// POST ${API_BASE}/v1/emails with Authorization: Bearer ${keyHint}`;
+// POST ${sdkBaseUrl}/v1/emails with Authorization: Bearer ${keyHint}`;
       case "python":
         return `import requests
 
 resp = requests.post(
-    "${API_BASE}/v1/emails",
+    "${sdkBaseUrl}/v1/emails",
     headers={
         "Authorization": "Bearer ${keyHint}",
         "Idempotency-Key": "otp-001",
@@ -134,7 +138,7 @@ print(resp.json())`;
       case "php":
         return `Http::withToken('${keyHint}')
     ->withHeaders(['Idempotency-Key' => Str::uuid()->toString()])
-    ->post('${API_BASE}/v1/emails', [
+    ->post('${sdkBaseUrl}/v1/emails', [
         'stream'      => '${sdkStream}',
         'from'        => 'Acme Security <no-reply@acme.co.id>',
         'to'          => ['budi@gmail.com'],

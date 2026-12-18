@@ -87,14 +87,22 @@ impl InMemorySuppressionRepository {
 
 impl SuppressionRepository for InMemorySuppressionRepository {
     fn add_suppression(&self, workspace_id: &str, email: &str) {
-        let key = format!("{}:{}", workspace_id, email.trim().to_lowercase());
+        let normalized = extract_email_address(email).to_lowercase();
+        if normalized.is_empty() {
+            return;
+        }
+        let key = format!("{}:{}", workspace_id.trim(), normalized);
         if let Ok(mut guard) = self.suppressions.write() {
             guard.insert(key);
         }
     }
 
     fn remove_suppression(&self, workspace_id: &str, email: &str) -> bool {
-        let key = format!("{}:{}", workspace_id, email.trim().to_lowercase());
+        let normalized = extract_email_address(email).to_lowercase();
+        if normalized.is_empty() {
+            return false;
+        }
+        let key = format!("{}:{}", workspace_id.trim(), normalized);
         if let Ok(mut guard) = self.suppressions.write() {
             return guard.remove(&key);
         }
@@ -123,7 +131,10 @@ impl SuppressionRepository for InMemorySuppressionRepository {
             && parts[1].contains('.')
             && !parts[1].starts_with('.')
             && !parts[1].ends_with('.')
-            && !normalized.contains(' ');
+            && !parts[1].contains("..")
+            && !normalized.contains(' ')
+            && !normalized.contains('\r')
+            && !normalized.contains('\n');
 
         if !syntax_valid {
             return RecipientHygiene {

@@ -2,12 +2,28 @@ package tracking
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
+	"time"
+
+	"github.com/send-it/sendit-core/internal/infrastructure/config"
 )
+
+// Tracking token purposes preventing cross-endpoint token replay.
+const (
+	PurposeOpen  = "open"
+	PurposeClick = "click"
+	PurposeUnsub = "unsub"
+)
+
+// DefaultTokenTTL is the default validity window for signed open/click/unsubscribe tokens.
+const DefaultTokenTTL = 30 * 24 * time.Hour
 
 // TransparentGIF is a minimal 43-byte 1x1 transparent GIF returned on /t/open/{token}.gif.
 var TransparentGIF = []byte{
@@ -18,11 +34,13 @@ var TransparentGIF = []byte{
 }
 
 type TokenPayload struct {
+	Purpose     string `json:"p,omitempty"`
 	WorkspaceID string `json:"w"`
 	CampaignID  string `json:"c,omitempty"`
 	MessageID   string `json:"m"`
 	Email       string `json:"e"`
 	TargetURL   string `json:"u,omitempty"`
+	ExpiresAt   int64  `json:"exp,omitempty"`
 }
 
 type Signer struct {
@@ -30,13 +48,25 @@ type Signer struct {
 }
 
 func NewSigner(secret string) *Signer {
-	if strings.TrimSpace(secret) == "" {
-		secret = "sendit-tracking-dev-secret"
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		if config.IsDevMode() {
+			trimmed = "sendit-tracking-dev-secret-local-only-0000"
+		} else {
+			// Ephemeral per-process random fallback if invoked directly outside main validation;
+			// never uses a known public static secret in production.
+			rnd := make([]byte, 32)
+			_, _ = rand.Read(rnd)
+			trimmed = hex.EncodeToString(rnd)
+		}
 	}
-	return &Signer{secret: []byte(secret)}
+	return &Signer{secret: []byte(trimmed)}
 }
 
 func (s *Signer) Encode(p TokenPayload) (string, error) {
+	if p.ExpiresAt == 0 {
+		p.ExpiresAt = time.Now().UTC().Add(DefaultTokenTTL).Unix()
+	}
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return "", err
@@ -67,11 +97,52 @@ func (s *Signer) Decode(token string) (TokenPayload, error) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return TokenPayload{}, err
 	}
+	if p.ExpiresAt > 0 && time.Now().UTC().Unix() > p.ExpiresAt {
+		return TokenPayload{}, errors.New("tracking token expired")
+	}
 	return p, nil
 }
 
-// IsSafeRedirectURL prevents javascript:/data: open-redirect injection in click tracking.
-func IsSafeRedirectURL(u string) bool {
-	lower := strings.ToLower(strings.TrimSpace(u))
-	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
+// DecodeForPurpose decodes a tracking token and enforces both expiry and exact purpose binding.
+func (s *Signer) DecodeForPurpose(token, expectedPurpose string) (TokenPayload, error) {
+	p, err := s.Decode(token)
+	if err != nil {
+		return TokenPayload{}, err
+	}
+	if expectedPurpose != "" && p.Purpose != "" && p.Purpose != expectedPurpose {
+		return TokenPayload{}, errors.New("tracking token purpose mismatch")
+	}
+	if expectedPurpose != "" && p.Purpose == "" {
+		return TokenPayload{}, errors.New("tracking token missing purpose claim")
+	}
+	return p, nil
+}
+
+// IsSafeRedirectURL strictly parses u and prevents javascript:/data:/userinfo/CRLF/hostless open redirects.
+func IsSafeRedirectURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 2048 {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+			return false
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return false
+	}
+	if parsed.User != nil {
+		return false
+	}
+	host := strings.TrimSpace(parsed.Hostname())
+	if host == "" || strings.ContainsAny(host, " \t\r\n\\") {
+		return false
+	}
+	return true
 }

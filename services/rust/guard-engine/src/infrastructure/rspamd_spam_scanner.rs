@@ -25,7 +25,9 @@ const THREAT_INTEL_HOSTS: &[&str] = &[
 ];
 
 const DANGEROUS_EXTENSIONS: &[&str] = &[
-    ".apk", ".exe", ".scr", ".bat", ".cmd", ".js", ".vbs", ".msi",
+    ".apk", ".exe", ".scr", ".bat", ".cmd", ".js", ".vbs", ".msi", ".ps1", ".hta", ".iso", ".img",
+    ".lnk", ".jar", ".dll", ".docm", ".xlsm", ".pptm", ".svg", ".html", ".htm", ".com", ".pif",
+    ".reg", ".wsf",
 ];
 
 pub struct RspamdSpamScanner {
@@ -215,7 +217,11 @@ impl RspamdSpamScanner {
             let dangerous_mime = ct_lower.contains("android.package-archive")
                 || ct_lower.contains("x-msdownload")
                 || ct_lower.contains("x-dosexec")
-                || ct_lower.contains("x-sh");
+                || ct_lower.contains("x-sh")
+                || ct_lower.contains("x-ms-shortcut")
+                || ct_lower.contains("java-archive")
+                || ct_lower.contains("text/html")
+                || ct_lower.contains("image/svg+xml");
             if DANGEROUS_EXTENSIONS
                 .iter()
                 .any(|ext| fname_lower.ends_with(ext))
@@ -240,11 +246,11 @@ impl RspamdSpamScanner {
             }
         }
         if total_attachment_bytes > MAX_TOTAL_ATTACHMENT_BYTES {
-            score += 6.0;
+            score += 12.0;
             symbols.push(GuardSymbol {
                 layer: "L3_spam".to_string(),
                 name: "ATTACHMENT_SIZE_LIMIT_EXCEEDED".to_string(),
-                score: 6.0,
+                score: 12.0,
                 fix: "Total attachment payload exceeds the 25 MB limit; host large files externally."
                     .to_string(),
             });

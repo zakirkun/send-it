@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AdminDomainsTab } from "@/components/AdminDomainsTab";
 import {
   createDomain,
   deleteDomain,
@@ -26,7 +25,6 @@ function onboardingStepIndex(dom: SendingDomain): number {
 }
 
 export function DomainsTab({ apiKey }: { apiKey: string }) {
-  const [roleView, setRoleView] = useState<"user" | "admin">("user");
   const [domains, setDomains] = useState<SendingDomain[]>([]);
 
   const [newDomain, setNewDomain] = useState("");
@@ -51,10 +49,9 @@ export function DomainsTab({ apiKey }: { apiKey: string }) {
   }, [apiKey]);
 
   useEffect(() => {
-    if (roleView === "user") {
-      void load();
-    }
-  }, [load, roleView]);
+    if (!apiKey.trim()) return;
+    void load();
+  }, [apiKey, load]);
 
   async function onAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -139,40 +136,14 @@ export function DomainsTab({ apiKey }: { apiKey: string }) {
 
   return (
     <div className="space-y-6">
-      {/* User vs Admin Domain Onboarding Mode Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 px-4 py-3">
-        <div>
-          <div className="text-sm font-semibold text-zinc-100">Domain Onboarding Portal</div>
-          <div className="text-xs text-zinc-400">
-            Switch between self-serve User Onboarding Wizard and Platform Admin Trust &amp; Safety Queue.
-          </div>
-        </div>
-        <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-1 text-xs">
-          <button
-            type="button"
-            onClick={() => setRoleView("user")}
-            className={`rounded-md px-3 py-1.5 font-medium transition ${
-              roleView === "user" ? "bg-emerald-500 text-zinc-950" : "text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            User Onboarding Wizard
-          </button>
-          <button
-            type="button"
-            onClick={() => setRoleView("admin")}
-            className={`rounded-md px-3 py-1.5 font-medium transition ${
-              roleView === "admin" ? "bg-amber-400 text-zinc-950" : "text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            Admin Review Queue
-          </button>
+      <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 px-4 py-3">
+        <div className="text-sm font-semibold text-zinc-100">Custom Domain Onboarding Wizard</div>
+        <div className="text-xs text-zinc-400">
+          Register your sending domain, publish the required DNS records (TXT ownership, DKIM, SPF, DMARC), and submit for Trust &amp; Safety activation.
         </div>
       </div>
 
-      {roleView === "admin" ? (
-        <AdminDomainsTab apiKey={apiKey} />
-      ) : (
-        <>
+      <>
           {/* Step 1: User Domain Onboarding Registration Form */}
           <form
             onSubmit={onAdd}
@@ -415,8 +386,7 @@ export function DomainsTab({ apiKey }: { apiKey: string }) {
               );
             })
           )}
-        </>
-      )}
+      </>
     </div>
   );
 }

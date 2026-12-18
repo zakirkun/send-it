@@ -1,4 +1,4 @@
-import { API_BASE } from "@/lib/api";
+import { AdminDomainStats, API_BASE, SendingDomain } from "@/lib/api";
 
 export interface PermissionDef {
   code: string;
@@ -1172,4 +1172,40 @@ export const registerAdminPasskey = (
 export const revokeAdminPasskey = (token: string, id: string) =>
   adminReq<{ revoked: boolean }>(`/v1/admin/security/passkeys/${encodeURIComponent(id)}`, token, {
     method: "DELETE",
+  });
+
+// --- Admin Domain Review & Trust Onboarding ---
+
+export const adminListDomains = (token: string, statusFilter = "all") =>
+  adminReq<{ stats: AdminDomainStats; items: SendingDomain[] }>(
+    `/v1/admin/domains?status=${encodeURIComponent(statusFilter)}`,
+    token
+  );
+
+export const adminOverrideDNS = (token: string, id: string, note: string) =>
+  adminReq<SendingDomain>(`/v1/admin/domains/${encodeURIComponent(id)}/override-dns`, token, {
+    method: "POST",
+    body: JSON.stringify({ note }),
+  });
+
+export const adminApproveDomain = (
+  token: string,
+  id: string,
+  payload: { assigned_pool: string; review_notes: string; promote_trust_to_t1: boolean }
+) =>
+  adminReq<{ domain: SendingDomain }>(`/v1/admin/domains/${encodeURIComponent(id)}/approve`, token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const adminRejectDomain = (token: string, id: string, reason: string) =>
+  adminReq<SendingDomain>(`/v1/admin/domains/${encodeURIComponent(id)}/reject`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+
+export const adminSuspendDomain = (token: string, id: string, reason: string) =>
+  adminReq<SendingDomain>(`/v1/admin/domains/${encodeURIComponent(id)}/suspend`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
   });

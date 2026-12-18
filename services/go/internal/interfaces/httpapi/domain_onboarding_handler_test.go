@@ -50,16 +50,40 @@ func TestUserAndAdminDomainOnboardingFullLifecycle(t *testing.T) {
 		t.Fatalf("expected draft_dns_pending, got %s", dom.OnboardingStatus)
 	}
 
-	// 3. User tries to access Admin Queue -> MUST return 403 insufficient_scope
-	reqDenied := httptest.NewRequest(http.MethodGet, "/v1/admin/domains", nil)
-	reqDenied.Header.Set("Authorization", "Bearer "+userKey)
-	recDenied := httptest.NewRecorder()
-	h.ServeHTTP(recDenied, reqDenied)
-	if recDenied.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for non-admin user accessing /v1/admin/domains, got %d", recDenied.Code)
+	// 3. Even a wildcard customer API key (sk_test_dev_sendit_001) or restricted user key MUST be rejected from /v1/admin/domains!
+	for _, tok := range []string{userKey, "sk_test_dev_sendit_001"} {
+		reqDenied := httptest.NewRequest(http.MethodGet, "/v1/admin/domains", nil)
+		reqDenied.Header.Set("Authorization", "Bearer "+tok)
+		recDenied := httptest.NewRecorder()
+		h.ServeHTTP(recDenied, reqDenied)
+		if recDenied.Code != http.StatusUnauthorized && recDenied.Code != http.StatusForbidden {
+			t.Fatalf("expected 401/403 for customer key accessing /v1/admin/domains, got %d", recDenied.Code)
+		}
 	}
 
-	// 4. User submits domain for Admin review
+	// 4. User cannot submit unverified domain for review before DNS is verified
+	reqSubUnverified := httptest.NewRequest(http.MethodPost, "/v1/domains/"+dom.ID+"/submit-review",
+		bytes.NewBufferString(`{"use_case_notes":"Premature submission"}`))
+	reqSubUnverified.Header.Set("Authorization", "Bearer "+userKey)
+	recSubUnverified := httptest.NewRecorder()
+	h.ServeHTTP(recSubUnverified, reqSubUnverified)
+	if recSubUnverified.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting unverified domain submit-review, got %d %s", recSubUnverified.Code, recSubUnverified.Body.String())
+	}
+
+	// Authenticate as real Platform Super Admin (admtok_ with fresh TOTP MFA)
+	adminToken, _ := loginAdminHelper(t, h, "superadmin@send-it.io", "SendItAdmin#2026")
+
+	// 5. Admin overrides DNS (staging) -> verifies DNS -> queues for review
+	reqOv := httptest.NewRequest(http.MethodPost, "/v1/admin/domains/"+dom.ID+"/override-dns", bytes.NewBufferString(`{"note":"Verified via Cloudflare screenshot"}`))
+	reqOv.Header.Set("Authorization", "Bearer "+adminToken)
+	recOv := httptest.NewRecorder()
+	h.ServeHTTP(recOv, reqOv)
+	if recOv.Code != http.StatusOK {
+		t.Fatalf("admin override-dns failed: %d %s", recOv.Code, recOv.Body.String())
+	}
+
+	// User submits verified domain notes for Admin review
 	reqSub := httptest.NewRequest(http.MethodPost, "/v1/domains/"+dom.ID+"/submit-review",
 		bytes.NewBufferString(`{"use_case_notes":"Verified PT Toko Kita Indonesia OTP traffic"}`))
 	reqSub.Header.Set("Authorization", "Bearer "+userKey)
@@ -69,30 +93,26 @@ func TestUserAndAdminDomainOnboardingFullLifecycle(t *testing.T) {
 		t.Fatalf("submit review failed: %d %s", recSub.Code, recSub.Body.String())
 	}
 
-	// 5. Admin inspects global queue -> sees domain in pending review
+	// 6. Admin inspects global queue -> sees domain in pending review
 	reqAdminList := httptest.NewRequest(http.MethodGet, "/v1/admin/domains?status=dns_verified_pending_admin", nil)
-	reqAdminList.Header.Set("Authorization", "Bearer sk_test_dev_sendit_001")
+	reqAdminList.Header.Set("Authorization", "Bearer "+adminToken)
 	recAdminList := httptest.NewRecorder()
 	h.ServeHTTP(recAdminList, reqAdminList)
 	if recAdminList.Code != http.StatusOK || !strings.Contains(recAdminList.Body.String(), "mail.tokokita.id") {
 		t.Fatalf("admin list failed: %d %s", recAdminList.Code, recAdminList.Body.String())
 	}
 
-	// 6. Admin overrides DNS (staging) + Approves live on pool_tx_shared_warm + Promotes T0 -> T1
-	reqOv := httptest.NewRequest(http.MethodPost, "/v1/admin/domains/"+dom.ID+"/override-dns", bytes.NewBufferString(`{"note":"Verified via Cloudflare screenshot"}`))
-	reqOv.Header.Set("Authorization", "Bearer sk_test_dev_sendit_001")
-	h.ServeHTTP(httptest.NewRecorder(), reqOv)
-
+	// 7. Admin approves live on pool_tx_shared_warm + Promotes T0 -> T1
 	reqApp := httptest.NewRequest(http.MethodPost, "/v1/admin/domains/"+dom.ID+"/approve",
 		bytes.NewBufferString(`{"assigned_pool":"pool_tx_shared_warm","review_notes":"KYB OK","promote_trust_to_t1":true}`))
-	reqApp.Header.Set("Authorization", "Bearer sk_test_dev_sendit_001")
+	reqApp.Header.Set("Authorization", "Bearer "+adminToken)
 	recApp := httptest.NewRecorder()
 	h.ServeHTTP(recApp, reqApp)
 	if recApp.Code != http.StatusOK || !strings.Contains(recApp.Body.String(), `"onboarding_status":"approved_live"`) || !strings.Contains(recApp.Body.String(), `"trust_tier":"T1"`) {
 		t.Fatalf("admin approve failed: %d %s", recApp.Code, recApp.Body.String())
 	}
 
-	// 7. User runs 1-click Live Test Send -> 202 Accepted!
+	// 8. User runs 1-click Live Test Send -> 202 Accepted!
 	reqTest := httptest.NewRequest(http.MethodPost, "/v1/domains/"+dom.ID+"/test-send", bytes.NewBufferString(`{"to":"founder@gmail.com"}`))
 	reqTest.Header.Set("Authorization", "Bearer "+userKey)
 	recTest := httptest.NewRecorder()
@@ -101,13 +121,13 @@ func TestUserAndAdminDomainOnboardingFullLifecycle(t *testing.T) {
 		t.Fatalf("expected 202 on approved domain test-send, got %d %s", recTest.Code, recTest.Body.String())
 	}
 
-	// 8. Admin Suspends Domain -> Sending from that domain must now be blocked with 403 domain_not_approved!
+	// 9. Admin Suspends Domain -> Sending from that domain must now be blocked with 403 domain_not_approved!
 	reqSusp := httptest.NewRequest(http.MethodPost, "/v1/admin/domains/"+dom.ID+"/suspend", bytes.NewBufferString(`{"reason":"Compromised sender"}`))
-	reqSusp.Header.Set("Authorization", "Bearer sk_test_dev_sendit_001")
+	reqSusp.Header.Set("Authorization", "Bearer "+adminToken)
 	recSusp := httptest.NewRecorder()
 	h.ServeHTTP(recSusp, reqSusp)
 	if recSusp.Code != http.StatusOK {
-		t.Fatalf("admin suspend failed: %d", recSusp.Code)
+		t.Fatalf("admin suspend failed: %d %s", recSusp.Code, recSusp.Body.String())
 	}
 
 	reqSendBlocked := httptest.NewRequest(http.MethodPost, "/v1/emails",

@@ -65,9 +65,50 @@ type TrustProfile struct {
 	TrustTier        string      `json:"trust_tier"`  // T0..T4
 	HardBlocks10Min  int         `json:"hard_blocks_10m"`
 	AutoFrozen       bool        `json:"auto_frozen"`
+	AdminFrozen      bool        `json:"admin_frozen,omitempty"` // True when frozen by Trust & Safety / KYC / Chargeback (blocks self-unfreeze)
 	FreezeReason     string      `json:"freeze_reason,omitempty"`
 	RecentBlockTimes []time.Time `json:"-"`
 	UpdatedAt        time.Time   `json:"updated_at"`
+}
+
+func cloneRecord(r MessageRecord) MessageRecord {
+	cp := r
+	if r.To != nil {
+		cp.To = append([]string(nil), r.To...)
+	}
+	return cp
+}
+
+func cloneQuarantine(q *QuarantineItem) QuarantineItem {
+	if q == nil {
+		return QuarantineItem{}
+	}
+	cp := *q
+	if q.To != nil {
+		cp.To = append([]string(nil), q.To...)
+	}
+	if q.Headers != nil {
+		cp.Headers = make(map[string]string, len(q.Headers))
+		for k, v := range q.Headers {
+			cp.Headers[k] = v
+		}
+	}
+	if q.ResolvedAt != nil {
+		t := *q.ResolvedAt
+		cp.ResolvedAt = &t
+	}
+	return cp
+}
+
+func cloneTrust(tp *TrustProfile) TrustProfile {
+	if tp == nil {
+		return TrustProfile{}
+	}
+	cp := *tp
+	if tp.RecentBlockTimes != nil {
+		cp.RecentBlockTimes = append([]time.Time(nil), tp.RecentBlockTimes...)
+	}
+	return cp
 }
 
 type IdempotencyEntry struct {
@@ -145,6 +186,7 @@ func (s *MemoryStore) LookupIdempotency(workspaceID, key string) (IdempotencyEnt
 }
 
 func (s *MemoryStore) SaveRecord(rec MessageRecord, idempotencyKey string) {
+	rec = cloneRecord(rec)
 	s.mu.Lock()
 	if idempotencyKey != "" {
 		s.idempotency[rec.WorkspaceID+":"+idempotencyKey] = IdempotencyEntry{
@@ -170,7 +212,7 @@ func (s *MemoryStore) ListByWorkspace(workspaceID string, limit int) []MessageRe
 	out := make([]MessageRecord, 0, limit)
 	for _, r := range s.records {
 		if r.WorkspaceID == workspaceID {
-			out = append(out, r)
+			out = append(out, cloneRecord(r))
 			if len(out) >= limit {
 				break
 			}
@@ -215,7 +257,7 @@ func (s *MemoryStore) SearchRecords(query, workspaceFilter, statusFilter string,
 				continue
 			}
 		}
-		out = append(out, r)
+		out = append(out, cloneRecord(r))
 		if len(out) >= limit {
 			break
 		}
@@ -241,12 +283,12 @@ func (s *MemoryStore) AddQuarantine(item QuarantineItem) QuarantineItem {
 	if item.CreatedAt.IsZero() {
 		item.CreatedAt = time.Now().UTC()
 	}
-	cp := item
+	cp := cloneQuarantine(&item)
 	s.mu.Lock()
 	s.quarantine[cp.ID] = &cp
 	s.saveSnapshotLocked()
 	s.mu.Unlock()
-	return cp
+	return cloneQuarantine(&cp)
 }
 
 func (s *MemoryStore) ListQuarantine(workspaceID string) []QuarantineItem {
@@ -255,9 +297,10 @@ func (s *MemoryStore) ListQuarantine(workspaceID string) []QuarantineItem {
 	out := make([]QuarantineItem, 0)
 	for _, q := range s.quarantine {
 		if q.WorkspaceID == workspaceID {
-			out = append(out, *q)
+			out = append(out, cloneQuarantine(q))
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
 }
 
@@ -271,7 +314,7 @@ func (s *MemoryStore) ListAllQuarantine(statusFilter string) []QuarantineItem {
 		if st != "" && st != "all" && strings.ToLower(q.Status) != st {
 			continue
 		}
-		out = append(out, *q)
+		out = append(out, cloneQuarantine(q))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
@@ -284,11 +327,14 @@ func (s *MemoryStore) GetQuarantineByID(id string) (QuarantineItem, bool) {
 	if !ok {
 		return QuarantineItem{}, false
 	}
-	return *q, true
+	return cloneQuarantine(q), true
 }
 
 // ResolveQuarantineByID resolves any workspace's quarantine item from the Internal Admin Abuse Desk.
 func (s *MemoryStore) ResolveQuarantineByID(id, newStatus string) (QuarantineItem, error) {
+	if newStatus != "released" && newStatus != "blocked" {
+		return QuarantineItem{}, errors.New("quarantine status must be 'released' or 'blocked'")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	q, ok := s.quarantine[strings.TrimSpace(id)]
@@ -314,10 +360,13 @@ func (s *MemoryStore) ResolveQuarantineByID(id, newStatus string) (QuarantineIte
 		}
 	}
 	s.saveSnapshotLocked()
-	return *q, nil
+	return cloneQuarantine(q), nil
 }
 
 func (s *MemoryStore) ResolveQuarantine(workspaceID, id, newStatus string) (QuarantineItem, error) {
+	if newStatus != "released" && newStatus != "blocked" {
+		return QuarantineItem{}, errors.New("quarantine status must be 'released' or 'blocked'")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	q, ok := s.quarantine[id]
@@ -343,7 +392,7 @@ func (s *MemoryStore) ResolveQuarantine(workspaceID, id, newStatus string) (Quar
 		}
 	}
 	s.saveSnapshotLocked()
-	return *q, nil
+	return cloneQuarantine(q), nil
 }
 
 // --- Suppressions ---
@@ -401,6 +450,7 @@ func (s *MemoryStore) ListSuppressions(workspaceID string) []SuppressionEntry {
 			out = append(out, *e)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
 }
 
@@ -454,7 +504,7 @@ func tierForScore(score int) string {
 func (s *MemoryStore) GetTrustProfile(workspaceID, defaultTier string) TrustProfile {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return *s.ensureTrustLocked(workspaceID, defaultTier)
+	return cloneTrust(s.ensureTrustLocked(workspaceID, defaultTier))
 }
 
 func (s *MemoryStore) ensureTrustLocked(workspaceID, defaultTier string) *TrustProfile {
@@ -505,7 +555,7 @@ func (s *MemoryStore) RecordGuardHardBlock(workspaceID, defaultTier, reason stri
 		newlyFrozen = true
 	}
 	s.saveSnapshotLocked()
-	return *tp, newlyFrozen
+	return cloneTrust(tp), newlyFrozen
 }
 
 func (s *MemoryStore) UnfreezeWorkspace(workspaceID, defaultTier string) TrustProfile {
@@ -513,6 +563,7 @@ func (s *MemoryStore) UnfreezeWorkspace(workspaceID, defaultTier string) TrustPr
 	defer s.mu.Unlock()
 	tp := s.ensureTrustLocked(workspaceID, defaultTier)
 	tp.AutoFrozen = false
+	tp.AdminFrozen = false
 	tp.FreezeReason = ""
 	tp.RecentBlockTimes = nil
 	tp.HardBlocks10Min = 0
@@ -522,7 +573,7 @@ func (s *MemoryStore) UnfreezeWorkspace(workspaceID, defaultTier string) TrustPr
 	}
 	tp.UpdatedAt = time.Now().UTC()
 	s.saveSnapshotLocked()
-	return *tp
+	return cloneTrust(tp)
 }
 
 // PromoteTrustTier upgrades a workspace (e.g. T0 Sandbox -> T1 Probation upon Admin domain approval).
@@ -537,7 +588,7 @@ func (s *MemoryStore) PromoteTrustTier(workspaceID, defaultTier, targetTier stri
 		tp.UpdatedAt = time.Now().UTC()
 		s.saveSnapshotLocked()
 	}
-	return *tp
+	return cloneTrust(tp)
 }
 
 // ListAllTrustProfiles returns all tracked workspace Trust Profiles sorted by WorkspaceID.
@@ -546,7 +597,7 @@ func (s *MemoryStore) ListAllTrustProfiles() []TrustProfile {
 	defer s.mu.Unlock()
 	out := make([]TrustProfile, 0, len(s.trust))
 	for wsID := range s.trust {
-		out = append(out, *s.ensureTrustLocked(wsID, "T1"))
+		out = append(out, cloneTrust(s.ensureTrustLocked(wsID, "T1")))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].WorkspaceID < out[j].WorkspaceID })
 	return out
@@ -564,6 +615,7 @@ func (s *MemoryStore) SetTrustProfileAdmin(workspaceID, targetTier string, froze
 	}
 	if frozen != nil {
 		tp.AutoFrozen = *frozen
+		tp.AdminFrozen = *frozen
 		if *frozen {
 			if strings.TrimSpace(freezeReason) == "" {
 				freezeReason = "Manually frozen by Trust & Safety Admin"
@@ -581,7 +633,56 @@ func (s *MemoryStore) SetTrustProfileAdmin(workspaceID, targetTier string, froze
 	}
 	tp.UpdatedAt = time.Now().UTC()
 	s.saveSnapshotLocked()
-	return *tp
+	return cloneTrust(tp)
+}
+
+// ScrubSubjectPII redacts a data subject's email/bodies from message logs and quarantine items (UU PDP DSAR erasure).
+func (s *MemoryStore) ScrubSubjectPII(workspaceID, email string) int {
+	target := strings.ToLower(strings.TrimSpace(email))
+	if target == "" {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	scrubbed := 0
+	for i := range s.records {
+		if workspaceID != "" && s.records[i].WorkspaceID != workspaceID {
+			continue
+		}
+		changed := false
+		for j, to := range s.records[i].To {
+			if strings.EqualFold(strings.TrimSpace(to), target) {
+				s.records[i].To[j] = "[erased-dsar]"
+				changed = true
+			}
+		}
+		if changed {
+			s.records[i].Subject = "[erased-dsar]"
+			scrubbed++
+		}
+	}
+	for _, q := range s.quarantine {
+		if workspaceID != "" && q.WorkspaceID != workspaceID {
+			continue
+		}
+		changed := false
+		for j, to := range q.To {
+			if strings.EqualFold(strings.TrimSpace(to), target) {
+				q.To[j] = "[erased-dsar]"
+				changed = true
+			}
+		}
+		if changed {
+			q.Subject = "[erased-dsar]"
+			q.HTMLBody = ""
+			q.TextBody = ""
+			scrubbed++
+		}
+	}
+	if scrubbed > 0 {
+		s.saveSnapshotLocked()
+	}
+	return scrubbed
 }
 
 func (s *MemoryStore) saveSnapshotLocked() {

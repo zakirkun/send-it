@@ -155,13 +155,32 @@ func (m *Manager) CreateCampaign(workspaceID, name, audienceID, templateID, from
 	return *c, nil
 }
 
+func cloneCampaign(c *Campaign) Campaign {
+	if c == nil {
+		return Campaign{}
+	}
+	cp := *c
+	if c.ABTest != nil {
+		ab := *c.ABTest
+		if c.ABTest.Variants != nil {
+			ab.Variants = append([]ABVariant(nil), c.ABTest.Variants...)
+		}
+		cp.ABTest = &ab
+	}
+	if c.SentAt != nil {
+		t := *c.SentAt
+		cp.SentAt = &t
+	}
+	return cp
+}
+
 func (m *Manager) ListCampaigns(workspaceID string) []Campaign {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]Campaign, 0)
 	for _, c := range m.campaigns {
 		if c.WorkspaceID == workspaceID {
-			out = append(out, *c)
+			out = append(out, cloneCampaign(c))
 		}
 	}
 	return out
@@ -174,7 +193,7 @@ func (m *Manager) GetCampaign(workspaceID, campaignID string) (Campaign, bool) {
 	if !ok || c.WorkspaceID != workspaceID {
 		return Campaign{}, false
 	}
-	return *c, true
+	return cloneCampaign(c), true
 }
 
 func (m *Manager) UpdatePreflight(workspaceID, campaignID string, passed bool, spamScore float64, grade string) (Campaign, error) {
@@ -191,7 +210,7 @@ func (m *Manager) UpdatePreflight(workspaceID, campaignID string, passed bool, s
 	} else {
 		c.Status = "preflight_failed"
 	}
-	return *c, nil
+	return cloneCampaign(c), nil
 }
 
 func (m *Manager) CompleteSend(workspaceID, campaignID string, stats CampaignStats) (Campaign, error) {
@@ -205,7 +224,7 @@ func (m *Manager) CompleteSend(workspaceID, campaignID string, stats CampaignSta
 	c.Status = "completed"
 	c.Stats = stats
 	c.SentAt = &now
-	return *c, nil
+	return cloneCampaign(c), nil
 }
 
 func (m *Manager) IncrementEngagement(campaignID, metric string) {

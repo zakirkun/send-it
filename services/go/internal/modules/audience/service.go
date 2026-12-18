@@ -138,6 +138,27 @@ func (m *Manager) GetAudience(workspaceID, audienceID string) (Audience, bool) {
 	return *a, true
 }
 
+func cloneContact(c *Contact) Contact {
+	if c == nil {
+		return Contact{}
+	}
+	cp := *c
+	if c.Attributes != nil {
+		cp.Attributes = make(map[string]string, len(c.Attributes))
+		for k, v := range c.Attributes {
+			cp.Attributes[k] = v
+		}
+	}
+	if c.ConsentLedger != nil {
+		cp.ConsentLedger = append([]ConsentLog(nil), c.ConsentLedger...)
+	}
+	if c.ErasedAt != nil {
+		t := *c.ErasedAt
+		cp.ErasedAt = &t
+	}
+	return cp
+}
+
 func (m *Manager) UpsertContact(
 	workspaceID, audienceID, rawEmail, firstName, lastName, locale, consentBasis, source, actorIP string,
 	attrs map[string]string,
@@ -174,12 +195,23 @@ func (m *Manager) UpsertContact(
 			existing.LastName = lastName
 			existing.Locale = locale
 			if attrs != nil {
-				existing.Attributes = attrs
+				copied := make(map[string]string, len(attrs))
+				for k, v := range attrs {
+					copied[k] = v
+				}
+				existing.Attributes = copied
 			}
-			return *existing, nil
+			return cloneContact(existing), nil
 		}
 	}
 
+	var attrsCopy map[string]string
+	if attrs != nil {
+		attrsCopy = make(map[string]string, len(attrs))
+		for k, v := range attrs {
+			attrsCopy[k] = v
+		}
+	}
 	c := &Contact{
 		ID:            newID("cnt"),
 		WorkspaceID:   workspaceID,
@@ -191,7 +223,7 @@ func (m *Manager) UpsertContact(
 		Locale:        locale,
 		ConsentStatus: "subscribed",
 		ConsentBasis:  consentBasis,
-		Attributes:    attrs,
+		Attributes:    attrsCopy,
 		ConsentLedger: []ConsentLog{
 			{
 				Action:      "opt_in",
@@ -204,7 +236,7 @@ func (m *Manager) UpsertContact(
 		CreatedAt: now,
 	}
 	m.contacts[c.ID] = c
-	return *c, nil
+	return cloneContact(c), nil
 }
 
 func (m *Manager) ListContacts(workspaceID, audienceID string) []Contact {
@@ -213,7 +245,7 @@ func (m *Manager) ListContacts(workspaceID, audienceID string) []Contact {
 	out := make([]Contact, 0)
 	for _, c := range m.contacts {
 		if c.WorkspaceID == workspaceID && (audienceID == "" || c.AudienceID == audienceID) {
-			out = append(out, *c)
+			out = append(out, cloneContact(c))
 		}
 	}
 	return out
@@ -320,7 +352,7 @@ func (m *Manager) EraseDSAR(workspaceID, contactID, actorIP string) (erasedEmail
 		return "", Contact{}, errors.New("contact not found")
 	}
 	if c.ErasedAt != nil {
-		return "", *c, nil
+		return "", cloneContact(c), nil
 	}
 	now := time.Now().UTC()
 	originalEmail := c.Email
@@ -337,7 +369,7 @@ func (m *Manager) EraseDSAR(workspaceID, contactID, actorIP string) (erasedEmail
 		ConsentText: "UU PDP Art. 43 / GDPR Art. 17 erasure executed; one-way hash retained for suppression",
 		RecordedAt:  now,
 	})
-	return originalEmail, *c, nil
+	return originalEmail, cloneContact(c), nil
 }
 
 // EraseDSARByEmail executes UU PDP Art. 43 / GDPR Art. 17 right-to-erasure across all matching email records in a workspace.

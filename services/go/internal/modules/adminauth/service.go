@@ -2,6 +2,7 @@ package adminauth
 
 import (
 	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/send-it/sendit-core/internal/infrastructure/config"
 	"github.com/send-it/sendit-core/internal/infrastructure/crypto/totp"
 )
 
@@ -27,20 +29,66 @@ const (
 )
 
 type AdminUser struct {
-	ID              string     `json:"id"`
-	Email           string     `json:"email"`
-	FullName        string     `json:"full_name"`
-	PasswordHash    string     `json:"-"`
-	PasswordSalt    string     `json:"-"`
-	RoleIDs         []string   `json:"role_ids"`
-	DenyPermissions []string   `json:"deny_permissions,omitempty"`
-	TOTPSecret      string     `json:"-"`
-	MFAEnabled      bool       `json:"mfa_enabled"`
-	IsActive        bool       `json:"is_active"`
-	FailedLogins    int        `json:"failed_logins"`
-	LockedUntil     *time.Time `json:"locked_until,omitempty"`
-	LastLoginAt     *time.Time `json:"last_login_at,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
+	ID                string     `json:"id"`
+	Email             string     `json:"email"`
+	FullName          string     `json:"full_name"`
+	PasswordHash      string     `json:"-"`
+	PasswordSalt      string     `json:"-"`
+	RoleIDs           []string   `json:"role_ids"`
+	DenyPermissions   []string   `json:"deny_permissions,omitempty"`
+	TOTPSecret        string     `json:"-"`
+	LastLoginTOTPStep int64      `json:"-"`
+	LastStepUpStep    int64      `json:"-"`
+	FailedStepUps     int        `json:"-"`
+	MFAEnabled        bool       `json:"mfa_enabled"`
+	IsActive          bool       `json:"is_active"`
+	FailedLogins      int        `json:"failed_logins"`
+	LockedUntil       *time.Time `json:"locked_until,omitempty"`
+	LastLoginAt       *time.Time `json:"last_login_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+}
+
+func cloneAdminUser(u *AdminUser) AdminUser {
+	if u == nil {
+		return AdminUser{}
+	}
+	cp := *u
+	if u.RoleIDs != nil {
+		cp.RoleIDs = append([]string(nil), u.RoleIDs...)
+	}
+	if u.DenyPermissions != nil {
+		cp.DenyPermissions = append([]string(nil), u.DenyPermissions...)
+	}
+	if u.LockedUntil != nil {
+		t := *u.LockedUntil
+		cp.LockedUntil = &t
+	}
+	if u.LastLoginAt != nil {
+		t := *u.LastLoginAt
+		cp.LastLoginAt = &t
+	}
+	return cp
+}
+
+func clonePolicy(p SecurityPolicy) SecurityPolicy {
+	cp := p
+	if p.AdminIPAllowlistCIDRs != nil {
+		cp.AdminIPAllowlistCIDRs = append([]string(nil), p.AdminIPAllowlistCIDRs...)
+	} else {
+		cp.AdminIPAllowlistCIDRs = []string{}
+	}
+	return cp
+}
+
+func clonePasskey(pk *PasskeyCredential) PasskeyCredential {
+	if pk == nil {
+		return PasskeyCredential{}
+	}
+	cp := *pk
+	if pk.Transports != nil {
+		cp.Transports = append([]string(nil), pk.Transports...)
+	}
+	return cp
 }
 
 type Session struct {
@@ -102,7 +150,11 @@ type Manager struct {
 func NewManager() *Manager {
 	secret := strings.TrimSpace(os.Getenv("ADMIN_SESSION_SECRET"))
 	if secret == "" {
-		secret = "sendit-internal-admin-session-dev-secret-change-in-prod"
+		if config.IsDevMode() {
+			secret = "sendit-internal-admin-session-dev-secret-change-in-prod"
+		} else {
+			secret = randomHex(32)
+		}
 	}
 	m := &Manager{
 		signingSecret: []byte(secret),
@@ -113,12 +165,14 @@ func NewManager() *Manager {
 			RequireMFAForLogin:    true,
 			RequireStepUpMFA:      true,
 			StepUpWindowMinutes:   15,
-			AdminIPAllowlistCIDRs: []string{}, // Empty = allow all IPs in dev; set corporate VPN CIDRs in prod
+			AdminIPAllowlistCIDRs: []string{},
 			UpdatedAt:             time.Now().UTC(),
 		},
 		nowFn: time.Now,
 	}
-	m.seedDefaultAdmins()
+	if config.DevSeedsEnabled() {
+		m.seedDefaultAdmins()
+	}
 	return m
 }
 
@@ -161,6 +215,11 @@ func (m *Manager) CreateAdmin(email, fullName, password string, roleIDs, denyPer
 	if !strings.Contains(norm, "@") || len(password) < 10 {
 		return AdminUser{}, "", "", errors.New("valid email and password (>= 10 characters) are required")
 	}
+	// Run PBKDF2 outside lock to prevent global write-mutex starvation.
+	salt := randomHex(16)
+	hash := pbkdf2SHA256(password, salt, pbkdf2Iterations)
+	secret := totp.GenerateTOTPSecret()
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, existing := range m.users {
@@ -168,13 +227,22 @@ func (m *Manager) CreateAdmin(email, fullName, password string, roleIDs, denyPer
 			return AdminUser{}, "", "", errors.New("admin email already exists")
 		}
 	}
-	secret := totp.GenerateTOTPSecret()
-	u, err := m.createInternal("adm_"+randomHex(6), norm, fullName, password, roleIDs, denyPerms, secret)
-	if err != nil {
-		return AdminUser{}, "", "", err
+	u := &AdminUser{
+		ID:              "adm_" + randomHex(6),
+		Email:           norm,
+		FullName:        strings.TrimSpace(fullName),
+		PasswordHash:    hash,
+		PasswordSalt:    salt,
+		RoleIDs:         append([]string(nil), roleIDs...),
+		DenyPermissions: append([]string(nil), denyPerms...),
+		TOTPSecret:      secret,
+		MFAEnabled:      true,
+		IsActive:        true,
+		CreatedAt:       m.nowFn().UTC(),
 	}
+	m.users[u.ID] = u
 	uri := totp.ProvisioningURI("Send-It Admin", u.Email, secret)
-	return u, secret, uri, nil
+	return cloneAdminUser(u), secret, uri, nil
 }
 
 func (m *Manager) UpdateAdminAccess(adminID string, roleIDs, denyPerms []string, isActive *bool) (AdminUser, error) {
@@ -184,11 +252,35 @@ func (m *Manager) UpdateAdminAccess(adminID string, roleIDs, denyPerms []string,
 	if !ok {
 		return AdminUser{}, errors.New("admin user not found")
 	}
+	// Guard against deactivating or demoting the last active super_admin account.
+	hasSuperNow := containsString(u.RoleIDs, "role_super_admin") || containsString(u.RoleIDs, "super_admin")
+	if hasSuperNow && u.IsActive {
+		willBeActive := u.IsActive
+		if isActive != nil {
+			willBeActive = *isActive
+		}
+		willBeSuper := hasSuperNow
+		if roleIDs != nil {
+			willBeSuper = containsString(roleIDs, "role_super_admin") || containsString(roleIDs, "super_admin")
+		}
+		if !willBeActive || !willBeSuper {
+			otherActiveSuper := 0
+			for _, candidate := range m.users {
+				if candidate.ID != u.ID && candidate.IsActive &&
+					(containsString(candidate.RoleIDs, "role_super_admin") || containsString(candidate.RoleIDs, "super_admin")) {
+					otherActiveSuper++
+				}
+			}
+			if otherActiveSuper == 0 {
+				return AdminUser{}, errors.New("cannot deactivate or demote the last active super_admin account")
+			}
+		}
+	}
 	if roleIDs != nil {
-		u.RoleIDs = roleIDs
+		u.RoleIDs = append([]string(nil), roleIDs...)
 	}
 	if denyPerms != nil {
-		u.DenyPermissions = denyPerms
+		u.DenyPermissions = append([]string(nil), denyPerms...)
 	}
 	if isActive != nil {
 		u.IsActive = *isActive
@@ -201,7 +293,7 @@ func (m *Manager) UpdateAdminAccess(adminID string, roleIDs, denyPerms []string,
 			}
 		}
 	}
-	return *u, nil
+	return cloneAdminUser(u), nil
 }
 
 func (m *Manager) ListAdmins() []AdminUser {
@@ -209,7 +301,7 @@ func (m *Manager) ListAdmins() []AdminUser {
 	defer m.mu.RUnlock()
 	out := make([]AdminUser, 0, len(m.users))
 	for _, u := range m.users {
-		out = append(out, *u)
+		out = append(out, cloneAdminUser(u))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Email < out[j].Email })
 	return out
@@ -222,13 +314,13 @@ func (m *Manager) GetAdmin(adminID string) (AdminUser, bool) {
 	if !ok {
 		return AdminUser{}, false
 	}
-	return *u, true
+	return cloneAdminUser(u), true
 }
 
-// DevCurrentTOTPCode returns the live 6-digit TOTP code for a seeded account ONLY in non-production dev mode.
+// DevCurrentTOTPCode returns the live 6-digit TOTP code ONLY when dev seeds are explicitly enabled.
 func (m *Manager) DevCurrentTOTPCode(email string) (string, error) {
-	if strings.EqualFold(os.Getenv("SENDIT_ENV"), "production") {
-		return "", errors.New("totp helper disabled in production")
+	if !config.DevSeedsEnabled() {
+		return "", errors.New("totp helper disabled outside SENDIT_ENV=development")
 	}
 	norm := strings.ToLower(strings.TrimSpace(email))
 	m.mu.RLock()
@@ -241,7 +333,7 @@ func (m *Manager) DevCurrentTOTPCode(email string) (string, error) {
 	return "", errors.New("admin not found")
 }
 
-// Login verifies PBKDF2 password, brute-force lockout, IP allowlist, and RFC 6238 TOTP MFA,
+// Login verifies PBKDF2 password (outside global lock), brute-force lockout, IP allowlist, and RFC 6238 TOTP MFA,
 // issuing a signed, server-side revocable admin session token.
 func (m *Manager) Login(email, password, totpCode, remoteAddr, userAgent string) (AdminUser, Session, string, error) {
 	if !m.AllowsIP(remoteAddr) {
@@ -250,25 +342,60 @@ func (m *Manager) Login(email, password, totpCode, remoteAddr, userAgent string)
 	norm := strings.ToLower(strings.TrimSpace(email))
 	now := m.nowFn().UTC()
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	var target *AdminUser
+	// Phase 1: Snapshot salt/hash/lockout state under RLock (never hold lock during PBKDF2!).
+	m.mu.RLock()
+	var (
+		targetID     string
+		targetSalt   string
+		targetHash   string
+		targetActive bool
+		lockedUntil  *time.Time
+	)
 	for _, u := range m.users {
 		if u.Email == norm {
-			target = u
+			targetID = u.ID
+			targetSalt = u.PasswordSalt
+			targetHash = u.PasswordHash
+			targetActive = u.IsActive
+			if u.LockedUntil != nil {
+				t := *u.LockedUntil
+				lockedUntil = &t
+			}
 			break
 		}
 	}
-	if target == nil || !target.IsActive {
+	m.mu.RUnlock()
+
+	if targetID == "" || !targetActive {
+		// Equalize timing to resist email enumeration.
+		_ = pbkdf2SHA256(password, "dummy-salt-constant-time", pbkdf2Iterations)
 		return AdminUser{}, Session{}, "", errors.New("invalid admin credentials")
 	}
-	if target.LockedUntil != nil && now.Before(*target.LockedUntil) {
+	if lockedUntil != nil && now.Before(*lockedUntil) {
 		return AdminUser{}, Session{}, "", errors.New("account temporarily locked due to repeated failed login attempts")
 	}
 
-	computed := pbkdf2SHA256(password, target.PasswordSalt, pbkdf2Iterations)
-	if subtle.ConstantTimeCompare([]byte(computed), []byte(target.PasswordHash)) != 1 {
+	// Phase 2: Compute PBKDF2 completely lock-free.
+	computed := pbkdf2SHA256(password, targetSalt, pbkdf2Iterations)
+	passwordOK := subtle.ConstantTimeCompare([]byte(computed), []byte(targetHash)) == 1
+
+	// Phase 3: Re-acquire write lock for state transition, lockout enforcement, and TOTP verification.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	target, exists := m.users[targetID]
+	if !exists || !target.IsActive {
+		return AdminUser{}, Session{}, "", errors.New("invalid admin credentials")
+	}
+	if target.LockedUntil != nil {
+		if now.Before(*target.LockedUntil) {
+			return AdminUser{}, Session{}, "", errors.New("account temporarily locked due to repeated failed login attempts")
+		}
+		// Lockout expired: reset failed counters cleanly.
+		target.FailedLogins = 0
+		target.LockedUntil = nil
+	}
+
+	if !passwordOK {
 		target.FailedLogins++
 		if target.FailedLogins >= maxFailedAttempts {
 			until := now.Add(lockoutDuration)
@@ -279,14 +406,24 @@ func (m *Manager) Login(email, password, totpCode, remoteAddr, userAgent string)
 
 	mfaVerified := false
 	if target.MFAEnabled && m.policy.RequireMFAForLogin {
-		if !totp.VerifyTOTPCode(target.TOTPSecret, totpCode, now) {
+		step, ok := totp.VerifyTOTPCodeStep(target.TOTPSecret, totpCode, now)
+		if !ok || (target.LastLoginTOTPStep > 0 && step <= target.LastLoginTOTPStep) {
 			target.FailedLogins++
+			if target.FailedLogins >= maxFailedAttempts {
+				until := now.Add(lockoutDuration)
+				target.LockedUntil = &until
+			}
+			if ok {
+				return AdminUser{}, Session{}, "", errors.New("TOTP code already used; wait for next 30-second code")
+			}
 			return AdminUser{}, Session{}, "", errors.New("invalid 6-digit TOTP MFA code")
 		}
+		target.LastLoginTOTPStep = step
 		mfaVerified = true
 	}
 
 	target.FailedLogins = 0
+	target.FailedStepUps = 0
 	target.LockedUntil = nil
 	target.LastLoginAt = &now
 
@@ -303,13 +440,16 @@ func (m *Manager) Login(email, password, totpCode, remoteAddr, userAgent string)
 	}
 	m.sessions[sess.ID] = sess
 	token := m.signSessionToken(sess.ID)
-	return *target, *sess, token, nil
+	return cloneAdminUser(target), *sess, token, nil
 }
 
-// ValidateSession verifies token signature, server-side revocation, expiry, user active state, and global IP allowlist.
+// ValidateSession verifies Bearer prefix, token signature, server-side revocation, expiry, user active state, and global IP allowlist.
 func (m *Manager) ValidateSession(bearerHeader, remoteAddr string) (AdminUser, Session, error) {
 	if !m.AllowsIP(remoteAddr) {
 		return AdminUser{}, Session{}, errors.New("admin_ip_blocked")
+	}
+	if !strings.HasPrefix(bearerHeader, "Bearer ") {
+		return AdminUser{}, Session{}, errors.New("Authorization header must use Bearer scheme")
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(bearerHeader, "Bearer "))
 	sessID, ok := m.verifySessionToken(token)
@@ -328,10 +468,10 @@ func (m *Manager) ValidateSession(bearerHeader, remoteAddr string) (AdminUser, S
 	if !uExists || !user.IsActive {
 		return AdminUser{}, Session{}, errors.New("admin account deactivated")
 	}
-	return *user, *sess, nil
+	return cloneAdminUser(user), *sess, nil
 }
 
-// VerifyStepUpMFA validates a fresh 6-digit TOTP code and refreshes session MFA timestamp.
+// VerifyStepUpMFA validates a fresh 6-digit TOTP code with replay & brute-force lockout protection.
 func (m *Manager) VerifyStepUpMFA(sessionID, totpCode string) (Session, error) {
 	now := m.nowFn().UTC()
 	m.mu.Lock()
@@ -341,12 +481,27 @@ func (m *Manager) VerifyStepUpMFA(sessionID, totpCode string) (Session, error) {
 		return Session{}, errors.New("invalid session")
 	}
 	user, uOk := m.users[sess.AdminUserID]
-	if !uOk {
+	if !uOk || !user.IsActive {
 		return Session{}, errors.New("admin user not found")
 	}
-	if !totp.VerifyTOTPCode(user.TOTPSecret, totpCode, now) {
+	if user.LockedUntil != nil && now.Before(*user.LockedUntil) {
+		return Session{}, errors.New("admin account temporarily locked due to failed MFA attempts")
+	}
+	step, valid := totp.VerifyTOTPCodeStep(user.TOTPSecret, totpCode, now)
+	if !valid || (user.LastStepUpStep > 0 && step <= user.LastStepUpStep) {
+		user.FailedStepUps++
+		if user.FailedStepUps >= maxFailedAttempts {
+			until := now.Add(lockoutDuration)
+			user.LockedUntil = &until
+			sess.Revoked = true
+		}
+		if valid {
+			return Session{}, errors.New("step-up TOTP code already used; wait for next 30-second code")
+		}
 		return Session{}, errors.New("invalid step-up TOTP MFA code")
 	}
+	user.FailedStepUps = 0
+	user.LastStepUpStep = step
 	sess.MFAVerified = true
 	sess.MFAVerifiedAt = now
 	return *sess, nil
@@ -392,10 +547,11 @@ func (m *Manager) RevokeSession(sessionID string) bool {
 func (m *Manager) GetPolicy() SecurityPolicy {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.policy
+	return clonePolicy(m.policy)
 }
 
 func (m *Manager) UpdatePolicy(requireMFA, requireStepUp bool, stepUpMins int, cidrs []string) (SecurityPolicy, error) {
+	cleanCIDRs := make([]string, 0, len(cidrs))
 	for _, entry := range cidrs {
 		trimmed := strings.TrimSpace(entry)
 		if trimmed == "" {
@@ -406,6 +562,7 @@ func (m *Manager) UpdatePolicy(requireMFA, requireStepUp bool, stepUpMins int, c
 				return SecurityPolicy{}, errors.New("invalid IP or CIDR in admin_ip_allowlist_cidrs: " + trimmed)
 			}
 		}
+		cleanCIDRs = append(cleanCIDRs, trimmed)
 	}
 	if stepUpMins <= 0 {
 		stepUpMins = 15
@@ -415,14 +572,14 @@ func (m *Manager) UpdatePolicy(requireMFA, requireStepUp bool, stepUpMins int, c
 	m.policy.RequireMFAForLogin = requireMFA
 	m.policy.RequireStepUpMFA = requireStepUp
 	m.policy.StepUpWindowMinutes = stepUpMins
-	m.policy.AdminIPAllowlistCIDRs = cidrs
+	m.policy.AdminIPAllowlistCIDRs = cleanCIDRs
 	m.policy.UpdatedAt = m.nowFn().UTC()
-	return m.policy, nil
+	return clonePolicy(m.policy), nil
 }
 
 func (m *Manager) AllowsIP(remoteAddr string) bool {
 	m.mu.RLock()
-	cidrs := m.policy.AdminIPAllowlistCIDRs
+	cidrs := append([]string(nil), m.policy.AdminIPAllowlistCIDRs...)
 	m.mu.RUnlock()
 	if len(cidrs) == 0 {
 		return true
@@ -498,7 +655,7 @@ func (m *Manager) RegisterPasskey(adminEmail, label string, transports []string)
 	m.mu.Lock()
 	m.passkeys[pk.ID] = pk
 	m.mu.Unlock()
-	return *pk, nil
+	return clonePasskey(pk), nil
 }
 
 func (m *Manager) ListPasskeys() []PasskeyCredential {
@@ -506,7 +663,7 @@ func (m *Manager) ListPasskeys() []PasskeyCredential {
 	defer m.mu.RUnlock()
 	out := make([]PasskeyCredential, 0, len(m.passkeys))
 	for _, pk := range m.passkeys {
-		out = append(out, *pk)
+		out = append(out, clonePasskey(pk))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
@@ -552,24 +709,22 @@ func (m *Manager) verifySessionToken(token string) (string, bool) {
 	return string(raw), true
 }
 
-// pbkdf2SHA256 implements RFC 2898 PBKDF2-HMAC-SHA256 (32-byte dkLen) using pure Go stdlib.
+// pbkdf2SHA256 implements RFC 2898 PBKDF2-HMAC-SHA256 (32-byte dkLen) using Go stdlib crypto/pbkdf2.
 func pbkdf2SHA256(password, salt string, iter int) string {
-	prf := func(data []byte) []byte {
-		mac := hmac.New(sha256.New, []byte(password))
-		mac.Write(data)
-		return mac.Sum(nil)
-	}
-	saltBlock := append([]byte(salt), 0, 0, 0, 1)
-	u := prf(saltBlock)
-	dk := make([]byte, len(u))
-	copy(dk, u)
-	for i := 1; i < iter; i++ {
-		u = prf(u)
-		for j := range dk {
-			dk[j] ^= u[j]
-		}
+	dk, err := pbkdf2.Key(sha256.New, password, []byte(salt), iter, 32)
+	if err != nil {
+		panic(err)
 	}
 	return hex.EncodeToString(dk)
+}
+
+func containsString(list []string, target string) bool {
+	for _, s := range list {
+		if strings.TrimSpace(s) == target {
+			return true
+		}
+	}
+	return false
 }
 
 func randomHex(nBytes int) string {

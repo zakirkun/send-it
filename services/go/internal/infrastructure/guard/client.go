@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -74,17 +76,33 @@ type Evaluator interface {
 }
 
 type HTTPClient struct {
-	baseURL string
-	client  *http.Client
+	baseURL       string
+	internalToken string
+	client        *http.Client
 }
 
 func NewHTTPClient(baseURL string) *HTTPClient {
 	return &HTTPClient{
-		baseURL: strings.TrimRight(baseURL, "/"),
+		baseURL:       strings.TrimRight(baseURL, "/"),
+		internalToken: strings.TrimSpace(os.Getenv("INTERNAL_GUARD_TOKEN")),
 		client: &http.Client{
 			Timeout: 3 * time.Second,
 		},
 	}
+}
+
+func (c *HTTPClient) attachAuth(req *http.Request) {
+	if c.internalToken != "" {
+		req.Header.Set("X-Internal-Token", c.internalToken)
+	}
+}
+
+func drainAndClose(body io.ReadCloser) {
+	if body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
+	_ = body.Close()
 }
 
 func (c *HTTPClient) Evaluate(ctx context.Context, req EvaluateRequest) (GuardVerdict, error) {
@@ -97,18 +115,19 @@ func (c *HTTPClient) Evaluate(ctx context.Context, req EvaluateRequest) (GuardVe
 		return GuardVerdict{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	c.attachAuth(httpReq)
 
 	resp, err := c.client.Do(httpReq)
 	if err != nil {
 		return GuardVerdict{}, fmt.Errorf("guard-engine request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
 		return GuardVerdict{}, fmt.Errorf("guard-engine returned status %d", resp.StatusCode)
 	}
 	var verdict GuardVerdict
-	if err := json.NewDecoder(resp.Body).Decode(&verdict); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&verdict); err != nil {
 		return GuardVerdict{}, fmt.Errorf("decode guard verdict: %w", err)
 	}
 	return verdict, nil
@@ -123,7 +142,7 @@ func (c *HTTPClient) Health(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("unhealthy status %d", resp.StatusCode)
 	}
@@ -131,21 +150,25 @@ func (c *HTTPClient) Health(ctx context.Context) error {
 }
 
 func (c *HTTPClient) AddSuppression(ctx context.Context, workspaceID, email, reason string) error {
-	payload, _ := json.Marshal(map[string]string{
+	payload, err := json.Marshal(map[string]string{
 		"workspace_id": workspaceID,
 		"email":        email,
 		"reason":       reason,
 	})
+	if err != nil {
+		return fmt.Errorf("marshal suppression request: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/internal/v1/suppressions", bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	c.attachAuth(req)
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("add suppression failed with status %d", resp.StatusCode)
 	}
@@ -160,10 +183,14 @@ func (c *HTTPClient) RemoveSuppression(ctx context.Context, workspaceID, email s
 	if err != nil {
 		return err
 	}
+	c.attachAuth(req)
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("remove suppression failed with status %d", resp.StatusCode)
+	}
 	return nil
 }

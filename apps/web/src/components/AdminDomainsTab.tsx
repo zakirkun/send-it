@@ -3,13 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   adminApproveDomain,
-  AdminDomainStats,
   adminListDomains,
   adminOverrideDNS,
   adminRejectDomain,
   adminSuspendDomain,
-  SendingDomain,
-} from "@/lib/api";
+  StepUpMFARequiredError,
+} from "@/lib/adminApi";
+import { AdminDomainStats, SendingDomain } from "@/lib/api";
 
 const STATUS_BADGES: Record<string, string> = {
   draft_dns_pending: "bg-zinc-800 text-zinc-300",
@@ -19,7 +19,15 @@ const STATUS_BADGES: Record<string, string> = {
   suspended: "bg-rose-600/30 text-rose-200",
 };
 
-export function AdminDomainsTab({ apiKey }: { apiKey: string }) {
+export function AdminDomainsTab({
+  token,
+  onStepUpRequired,
+  onNavRefresh,
+}: {
+  token: string;
+  onStepUpRequired: () => void;
+  onNavRefresh?: () => void;
+}) {
   const [filter, setFilter] = useState("all");
   const [stats, setStats] = useState<AdminDomainStats | null>(null);
   const [items, setItems] = useState<SendingDomain[]>([]);
@@ -32,14 +40,19 @@ export function AdminDomainsTab({ apiKey }: { apiKey: string }) {
 
   const load = useCallback(async () => {
     try {
-      const res = await adminListDomains(apiKey, filter);
+      const res = await adminListDomains(token, filter);
       setStats(res.stats);
       setItems(res.items ?? []);
       setErr(null);
     } catch (e) {
+      if (e instanceof StepUpMFARequiredError) {
+        onStepUpRequired();
+        setErr(e.message);
+        return;
+      }
       setErr(e instanceof Error ? e.message : "Admin domain queue access failed (requires admin:domains scope)");
     }
-  }, [apiKey, filter]);
+  }, [token, filter, onStepUpRequired]);
 
   useEffect(() => {
     void load();
@@ -53,8 +66,14 @@ export function AdminDomainsTab({ apiKey }: { apiKey: string }) {
       await fn();
       setNotice(successMsg);
       await load();
+      onNavRefresh?.();
     } catch (ex) {
-      setErr(ex instanceof Error ? ex.message : "Admin action failed");
+      if (ex instanceof StepUpMFARequiredError) {
+        onStepUpRequired();
+        setErr(ex.message);
+      } else {
+        setErr(ex instanceof Error ? ex.message : "Admin action failed");
+      }
     } finally {
       setBusyId(null);
     }
@@ -206,7 +225,7 @@ export function AdminDomainsTab({ apiKey }: { apiKey: string }) {
                         runAction(
                           dom.id,
                           async () => {
-                            await adminOverrideDNS(apiKey, dom.id, noteVal || "Admin staging DNS override");
+                            await adminOverrideDNS(token, dom.id, noteVal || "Admin staging DNS override");
                           },
                           `DNS marked verified for ${dom.domain_name}`
                         )
@@ -223,7 +242,7 @@ export function AdminDomainsTab({ apiKey }: { apiKey: string }) {
                       runAction(
                         dom.id,
                         async () => {
-                          await adminApproveDomain(apiKey, dom.id, {
+                          await adminApproveDomain(token, dom.id, {
                             assigned_pool: selectedPool,
                             review_notes: noteVal || "Approved by Trust & Safety",
                             promote_trust_to_t1: promoteT1,
@@ -244,7 +263,7 @@ export function AdminDomainsTab({ apiKey }: { apiKey: string }) {
                         dom.id,
                         async () => {
                           await adminRejectDomain(
-                            apiKey,
+                            token,
                             dom.id,
                             noteVal || "Rejected: incomplete business verification or suspicious domain"
                           );
@@ -264,7 +283,7 @@ export function AdminDomainsTab({ apiKey }: { apiKey: string }) {
                         dom.id,
                         async () => {
                           await adminSuspendDomain(
-                            apiKey,
+                            token,
                             dom.id,
                             noteVal || "Suspended by Admin Trust & Safety"
                           );

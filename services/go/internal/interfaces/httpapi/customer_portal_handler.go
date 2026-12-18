@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/send-it/sendit-core/internal/application/dto"
@@ -14,6 +15,7 @@ func (s *Server) registerCustomerPortalRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/user/auth/login", s.handleUserLogin)
 	mux.HandleFunc("POST /v1/user/auth/logout", s.handleUserLogout)
 	mux.HandleFunc("POST /v1/user/auth/mfa/enable", s.handleUserEnableMFA)
+	mux.HandleFunc("POST /v1/user/auth/mfa/confirm", s.handleUserConfirmMFA)
 	mux.HandleFunc("GET /v1/user/onboarding", s.handleUserOnboarding)
 	mux.HandleFunc("GET /v1/user/team", s.handleUserListTeam)
 	mux.HandleFunc("POST /v1/user/team/invite", s.handleUserInviteTeam)
@@ -95,13 +97,53 @@ func (s *Server) handleUserEnableMFA(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Customer portal session required to enable TOTP MFA.")
 		return
 	}
-	secret, uri, err := s.customerPortal.EnableMFA(sess.UserID)
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	_ = decodeJSON(r, &req)
+	// Two-step MFA enrollment prevents customer lockout: begin returns secret/URI without activating until confirmed.
+	if strings.TrimSpace(req.TOTPCode) != "" {
+		if err := s.customerPortal.ConfirmMFA(sess.UserID, req.TOTPCode); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_totp", err.Error())
+			return
+		}
+		s.enterprise.AppendAudit(sess.WorkspaceID, sess.Email, "user.mfa_enabled", sess.UserID, "TOTP RFC 6238 verified and enabled")
+		writeJSON(w, http.StatusOK, map[string]any{"mfa_enabled": true, "pending_confirmation": false})
+		return
+	}
+	secret, uri, err := s.customerPortal.BeginMFAEnrollment(sess.UserID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "mfa_error", err.Error())
 		return
 	}
-	s.enterprise.AppendAudit(sess.WorkspaceID, sess.Email, "user.mfa_enabled", sess.UserID, "TOTP RFC 6238 enabled")
-	writeJSON(w, http.StatusOK, map[string]any{"mfa_enabled": true, "totp_secret": secret, "otpauth_uri": uri})
+	s.enterprise.AppendAudit(sess.WorkspaceID, sess.Email, "user.mfa_enrollment_started", sess.UserID, "TOTP secret provisioned; awaiting confirmation code")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mfa_enabled":          false,
+		"pending_confirmation": true,
+		"totp_secret":          secret,
+		"otpauth_uri":          uri,
+	})
+}
+
+func (s *Server) handleUserConfirmMFA(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.customerPortal.ValidateSession(r.Header.Get("Authorization"))
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Customer portal session required to confirm TOTP MFA.")
+		return
+	}
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.TOTPCode) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "Field 'totp_code' (6-digit code from authenticator app) is required.")
+		return
+	}
+	if err := s.customerPortal.ConfirmMFA(sess.UserID, req.TOTPCode); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_totp", err.Error())
+		return
+	}
+	s.enterprise.AppendAudit(sess.WorkspaceID, sess.Email, "user.mfa_enabled", sess.UserID, "TOTP RFC 6238 confirmed and enabled")
+	writeJSON(w, http.StatusOK, map[string]any{"mfa_enabled": true, "pending_confirmation": false})
 }
 
 func (s *Server) computeOnboardingChecklist(workspaceID string) map[string]any {
@@ -152,6 +194,15 @@ func (s *Server) handleUserListTeam(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func callerIsWorkspaceOwner(scopes []string) bool {
+	for _, sc := range scopes {
+		if sc == "*" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleUserInviteTeam(w http.ResponseWriter, r *http.Request) {
 	principal, ok := s.authenticate(w, r, "team:manage")
 	if !ok {
@@ -160,6 +211,10 @@ func (s *Server) handleUserInviteTeam(w http.ResponseWriter, r *http.Request) {
 	var req dto.InviteTeamMemberRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed invite payload.")
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Role), "owner") && !callerIsWorkspaceOwner(principal.Scopes) {
+		writeError(w, http.StatusForbidden, "owner_role_restricted", "Only workspace owners can invite another owner.")
 		return
 	}
 	mem, err := s.customerPortal.InviteTeamMember(principal.WorkspaceID, req.Email, req.FullName, req.Role, principal.KeyPrefix)
@@ -179,6 +234,10 @@ func (s *Server) handleUserUpdateTeamRole(w http.ResponseWriter, r *http.Request
 	var req dto.UpdateTeamMemberRoleRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Field 'role' is required.")
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Role), "owner") && !callerIsWorkspaceOwner(principal.Scopes) {
+		writeError(w, http.StatusForbidden, "owner_role_restricted", "Only workspace owners can promote a member to owner.")
 		return
 	}
 	updated, err := s.customerPortal.UpdateTeamMemberRole(principal.WorkspaceID, r.PathValue("id"), req.Role)
@@ -258,7 +317,7 @@ func (s *Server) handleCreateTemplateStudio(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "template_error", err.Error())
 		return
 	}
-	s.enterprise.AppendAudit(principal.WorkspaceID, principal.KeyPrefix, "template.created", created.Slug, "PublishedVer="+string(rune('0'+created.PublishedVersion)))
+	s.enterprise.AppendAudit(principal.WorkspaceID, principal.KeyPrefix, "template.created", created.Slug, "PublishedVer="+strconv.Itoa(created.PublishedVersion))
 	writeJSON(w, http.StatusCreated, created)
 }
 

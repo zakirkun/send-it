@@ -59,11 +59,12 @@ type Server struct {
 	governance       *governance.Manager
 	compliance       *compliance.Manager
 	customerPortal   *customerportal.Manager
-	engagement       *engagement.Manager
-	finopsStudio     *finopsstudio.Manager
-	aiAdjudicatorURL string
-	publicBaseURL    string
-	logger           *slog.Logger
+	engagement               *engagement.Manager
+	finopsStudio             *finopsstudio.Manager
+	aiAdjudicatorURL         string
+	internalAdjudicatorToken string
+	publicBaseURL            string
+	logger                   *slog.Logger
 }
 
 // NewServer constructs the HTTP REST API server with all bounded-context services wired cleanly.
@@ -78,35 +79,40 @@ func NewServer(
 	if mailer == nil {
 		mailer = mta.New(mta.Config{Driver: mta.DriverNoop})
 	}
+	domainsMgr := domainonboarding.NewManager()
+	// Wire per-domain 2048-bit RSA DKIM signing directly into the native MTA mailer.
+	mailer.SetDKIMKeyResolver(domainsMgr.GetDKIMSigner)
+
 	return &Server{
-		apiKeys:          apiKeyStore,
-		guard:            guardEvaluator,
-		messages:         messageStore,
-		mailer:           mailer,
-		limiter:          ratelimit.NewGCRALimiter(),
-		domains:          domainonboarding.NewManager(),
-		webhooks:         webhooks.NewDispatcher(),
-		verifier:         verifier.NewEngine(cfg.MailHostname),
-		audiences:        audience.NewManager(),
-		campaigns:        campaign.NewManager(),
-		tracking:         tracking.NewSigner(cfg.TrackingHMACSecret),
-		billing:          billing.NewManager(),
-		ipPools:          ippool.NewManager(),
-		deliverability:   deliverability.NewWatchdog(),
-		workspaces:       workspace.NewManager(),
-		inbound:          inbound.NewStore(),
-		automations:      automation.NewManager(),
-		enterprise:       enterprise.NewManager(),
-		rbac:             rbac.NewEngine(),
-		adminAuth:        adminauth.NewManager(),
-		governance:       governance.NewManager(),
-		compliance:       compliance.NewManager(),
-		customerPortal:   customerportal.NewManager(cfg.UserSessionSecret),
-		engagement:       engagement.NewManager(cfg.PreferenceHMACSecret),
-		finopsStudio:     finopsstudio.NewManager(),
-		aiAdjudicatorURL: strings.TrimRight(cfg.AIAdjudicatorURL, "/"),
-		publicBaseURL:    cfg.PublicTrackingBaseURL,
-		logger:           logger,
+		apiKeys:                  apiKeyStore,
+		guard:                    guardEvaluator,
+		messages:                 messageStore,
+		mailer:                   mailer,
+		limiter:                  ratelimit.NewGCRALimiter(),
+		domains:                  domainsMgr,
+		webhooks:                 webhooks.NewDispatcher(),
+		verifier:                 verifier.NewEngine(cfg.MailHostname),
+		audiences:                audience.NewManager(),
+		campaigns:                campaign.NewManager(),
+		tracking:                 tracking.NewSigner(cfg.TrackingHMACSecret),
+		billing:                  billing.NewManager(),
+		ipPools:                  ippool.NewManager(),
+		deliverability:           deliverability.NewWatchdog(),
+		workspaces:               workspace.NewManager(),
+		inbound:                  inbound.NewStore(),
+		automations:              automation.NewManager(),
+		enterprise:               enterprise.NewManager(),
+		rbac:                     rbac.NewEngine(),
+		adminAuth:                adminauth.NewManager(),
+		governance:               governance.NewManager(),
+		compliance:               compliance.NewManager(),
+		customerPortal:           customerportal.NewManager(cfg.UserSessionSecret),
+		engagement:               engagement.NewManager(cfg.PreferenceHMACSecret),
+		finopsStudio:             finopsstudio.NewManager(),
+		aiAdjudicatorURL:         strings.TrimRight(cfg.AIAdjudicatorURL, "/"),
+		internalAdjudicatorToken: cfg.InternalAdjudicatorToken,
+		publicBaseURL:            cfg.PublicTrackingBaseURL,
+		logger:                   logger,
 	}
 }
 
@@ -154,6 +160,10 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, requiredSc
 	principal, ok := s.apiKeys.VerifyBearer(authHeader)
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing Bearer API key or customer session.")
+		return apikey.Principal{}, false
+	}
+	if strings.EqualFold(principal.KeyType, "smtp") {
+		writeError(w, http.StatusForbidden, "smtp_key_disallowed_on_http", "SMTP-scoped keys cannot authenticate against HTTP REST APIs.")
 		return apikey.Principal{}, false
 	}
 	if !principal.AllowsRemoteAddr(r.RemoteAddr) {

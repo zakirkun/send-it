@@ -69,21 +69,23 @@ func LoadFromPEMBytes(domain, selector string, pemBytes []byte) (*Signer, error)
 // Sign prepends a valid RFC 6376 DKIM-Signature header to a raw CRLF-delimited RFC 5322 message.
 func (s *Signer) Sign(rawMessage []byte) ([]byte, error) {
 	if s == nil || s.PrivateKey == nil {
-		return rawMessage, nil
+		return nil, errors.New("dkim signer or private key is nil")
 	}
 	msgStr := normalizeCRLF(string(rawMessage))
 	headerBlock, body := splitHeaderBody(msgStr)
 
-	// 1. Body Hash (bh) with relaxed body canonicalization
+	// 1. Body Hash (bh) with RFC 6376 §3.4.4 relaxed body canonicalization
 	canonBody := canonicalizeBodyRelaxed(body)
 	bhSum := sha256.Sum256([]byte(canonBody))
 	bh := base64.StdEncoding.EncodeToString(bhSum[:])
 
-	// 2. Collect signable headers in order of appearance
+	// 2. Collect signable headers bottom-to-top per RFC 6376 §5.4.2
 	headers := parseHeaders(headerBlock)
 	want := map[string]bool{
 		"from":         true,
 		"to":           true,
+		"cc":           true,
+		"reply-to":     true,
 		"subject":      true,
 		"date":         true,
 		"message-id":   true,
@@ -93,18 +95,30 @@ func (s *Signer) Sign(rawMessage []byte) ([]byte, error) {
 
 	var signedNames []string
 	var canonHeaders strings.Builder
-	for _, h := range headers {
+	hasFrom := false
+	for i := len(headers) - 1; i >= 0; i-- {
+		h := headers[i]
 		lowerName := strings.ToLower(h.name)
 		if want[lowerName] {
+			if lowerName == "from" {
+				hasFrom = true
+			}
 			signedNames = append(signedNames, lowerName)
 			canonHeaders.WriteString(canonicalizeHeaderRelaxed(h.name, h.value))
 			canonHeaders.WriteString("\r\n")
 		}
 	}
+	if !hasFrom {
+		return nil, errors.New("RFC 6376 requires a From header to DKIM-sign a message")
+	}
+	// Oversign critical identity headers so injected duplicates break the signature (RFC 6376 §5.4).
+	for _, oversign := range []string{"from", "to", "subject", "date"} {
+		signedNames = append(signedNames, oversign)
+	}
 
 	now := time.Now().UTC().Unix()
 	dkimHeaderPrefix := fmt.Sprintf(
-		"DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=%s; s=%s; t=%d; h=%s; bh=%s; b=",
+		"DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed;\r\n\td=%s; s=%s; t=%d;\r\n\th=%s;\r\n\tbh=%s;\r\n\tb=",
 		s.Domain,
 		s.Selector,
 		now,
@@ -120,10 +134,28 @@ func (s *Signer) Sign(rawMessage []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sign dkim digest: %w", err)
 	}
-	sigB64 := base64.StdEncoding.EncodeToString(sigBytes)
+	sigB64 := foldBase64(base64.StdEncoding.EncodeToString(sigBytes), 64)
 
 	fullMessage := dkimHeaderPrefix + sigB64 + "\r\n" + msgStr
 	return []byte(fullMessage), nil
+}
+
+func foldBase64(b64 string, width int) string {
+	if len(b64) <= width {
+		return b64
+	}
+	var out strings.Builder
+	for i := 0; i < len(b64); i += width {
+		end := i + width
+		if end > len(b64) {
+			end = len(b64)
+		}
+		if i > 0 {
+			out.WriteString("\r\n\t")
+		}
+		out.WriteString(b64[i:end])
+	}
+	return out.String()
 }
 
 type rawHeader struct {
@@ -133,6 +165,7 @@ type rawHeader struct {
 
 func normalizeCRLF(in string) string {
 	s := strings.ReplaceAll(in, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
 	return strings.ReplaceAll(s, "\n", "\r\n")
 }
 
@@ -164,15 +197,34 @@ func parseHeaders(headerBlock string) []rawHeader {
 	return out
 }
 
+// canonicalizeHeaderRelaxed implements RFC 6376 §3.4.2 strictly over ASCII SP (0x20) and HTAB (0x09),
+// preserving Unicode whitespace (such as U+00A0) intact.
 func canonicalizeHeaderRelaxed(name, value string) string {
-	unfolded := strings.ReplaceAll(value, "\r\n", " ")
-	fields := strings.Fields(unfolded)
-	return strings.ToLower(strings.TrimSpace(name)) + ":" + strings.Join(fields, " ")
+	// Unfold header field continuation lines (remove CRLF before WSP)
+	unfolded := strings.ReplaceAll(value, "\r\n", "")
+	var collapsed strings.Builder
+	inWSP := false
+	for i := 0; i < len(unfolded); i++ {
+		ch := unfolded[i]
+		if ch == ' ' || ch == '\t' {
+			if !inWSP {
+				collapsed.WriteByte(' ')
+				inWSP = true
+			}
+		} else {
+			collapsed.WriteByte(ch)
+			inWSP = false
+		}
+	}
+	cleanVal := strings.Trim(collapsed.String(), " \t")
+	return strings.ToLower(strings.Trim(name, " \t")) + ":" + cleanVal
 }
 
+// canonicalizeBodyRelaxed implements RFC 6376 §3.4.4.
+// Per §3.4.4: an empty body (or body of only empty lines) canonicalizes to the empty string "".
 func canonicalizeBodyRelaxed(body string) string {
 	if body == "" {
-		return "\r\n"
+		return ""
 	}
 	lines := strings.Split(body, "\r\n")
 	// Strip trailing empty lines per RFC 6376 §3.4.4
@@ -180,7 +232,7 @@ func canonicalizeBodyRelaxed(body string) string {
 		lines = lines[:len(lines)-1]
 	}
 	if len(lines) == 0 {
-		return "\r\n"
+		return ""
 	}
 	var b strings.Builder
 	for _, line := range lines {

@@ -17,13 +17,18 @@ async fn main() {
         .init();
 
     let addr: SocketAddr = env::var("GUARD_ENGINE_ADDR")
-        .unwrap_or_else(|_| "0.0.0.0:8081".to_string())
+        .unwrap_or_else(|_| "127.0.0.1:8081".to_string())
         .parse()
         .expect("invalid GUARD_ENGINE_ADDR");
 
     let rspamd_url = env::var("RSPAMD_URL")
         .ok()
         .filter(|value| !value.trim().is_empty());
+
+    let internal_token = env::var("INTERNAL_GUARD_TOKEN")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
 
     // Wire infrastructure adapters -> application use cases -> HTTP router
     let suppression_repo = Arc::new(InMemorySuppressionRepository::new());
@@ -39,6 +44,7 @@ async fn main() {
             phishing_classifier,
         )),
         manage_suppressions: Arc::new(ManageSuppressionsUseCase::new(suppression_repo)),
+        internal_token,
     };
 
     let app = build_router(state);

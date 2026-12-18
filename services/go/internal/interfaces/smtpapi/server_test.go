@@ -195,3 +195,26 @@ func TestSMTPStartTLSUpgradeRequiredBeforeAuth(t *testing.T) {
 	}
 	send(tlsClient, "QUIT")
 }
+
+func TestSMTPSmugglingBareLFRejectedAndESMTPParamsSupported(t *testing.T) {
+	// S2-02: Bare ".\n" MUST NOT terminate DATA (only strict ".\r\n" terminates DATA).
+	raw, err := readSMTPData(bufio.NewReader(strings.NewReader("Subject: Smuggle Test\r\n\r\nline1\r\n.\nsmuggled_cmd\r\n.\r\n")), maxSMTPDataBytes)
+	if err != nil {
+		t.Fatalf("unexpected readSMTPData error: %v", err)
+	}
+	if !strings.Contains(raw, "smuggled_cmd") {
+		t.Fatalf("S2-02 REGRESSION: bare '.\\n' prematurely terminated SMTP DATA: %q", raw)
+	}
+
+	// S2-03: RFC 5321 ESMTP parameters after path must be parsed cleanly.
+	addr, err := parseSMTPPath("<sender@acme.co.id> SIZE=4096 BODY=8BITMIME")
+	if err != nil || addr != "sender@acme.co.id" {
+		t.Fatalf("S2-03 REGRESSION: parseSMTPPath failed on ESMTP params: addr=%q err=%v", addr, err)
+	}
+
+	// S2-04: Quarantine without store MUST NOT return 250 OK silently (must return 451 tempfail).
+	resp := runSMTPSession(t, guard.GuardVerdict{Verdict: "quarantine", TriggerLayer: "L4_ai_phish"})
+	if !strings.HasPrefix(resp, "451") {
+		t.Fatalf("S2-04 REGRESSION: quarantine without store returned %q instead of 451", resp)
+	}
+}

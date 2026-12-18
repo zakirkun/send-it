@@ -88,10 +88,28 @@ impl EvaluateEmailUseCase {
         symbols.extend(spam_res.symbols);
         symbols.extend(phish_res.symbols);
 
-        let all_suppressed = !recipients.is_empty() && recipients.iter().all(|r| r.is_suppressed);
+        let empty_recipients = recipients.is_empty();
+        let any_suppressed = recipients.iter().any(|r| r.is_suppressed);
         let any_invalid_syntax = recipients.iter().any(|r| !r.syntax_valid);
         let any_disposable = recipients.iter().any(|r| r.is_disposable);
 
+        if empty_recipients {
+            symbols.push(GuardSymbol {
+                layer: "L2_hygiene".to_string(),
+                name: "EMPTY_RECIPIENTS".to_string(),
+                score: 10.0,
+                fix: "Provide at least one valid recipient address in 'to'.".to_string(),
+            });
+        }
+        if any_suppressed {
+            symbols.push(GuardSymbol {
+                layer: "L2_hygiene".to_string(),
+                name: "SUPPRESSED_RECIPIENT_DETECTED".to_string(),
+                score: 8.0,
+                fix: "Remove suppressed recipients before sending to protect deliverability."
+                    .to_string(),
+            });
+        }
         if any_invalid_syntax {
             symbols.push(GuardSymbol {
                 layer: "L2_hygiene".to_string(),
@@ -114,7 +132,8 @@ impl EvaluateEmailUseCase {
             effective_mode,
             trust_tier: target.trust_tier,
             stream_type: target.stream_type,
-            all_suppressed,
+            empty_recipients,
+            any_suppressed,
             any_invalid_syntax,
             any_disposable,
             malware_detected: spam_res.malware_detected,
@@ -255,11 +274,41 @@ mod tests {
     #[tokio::test]
     async fn suppressed_recipient_short_circuits() {
         let (usecase, suppressions) = build_usecase();
-        suppressions.add_suppression("ws_test", "bounced@customer.id");
+        suppressions.add_suppression("ws_test", "Budi <bounced@customer.id>");
         let mut req = base_request();
         req.to = vec!["bounced@customer.id".to_string()];
 
         let verdict = usecase.execute(req).await;
         assert_eq!(verdict.verdict, Verdict::Suppressed);
+    }
+
+    #[tokio::test]
+    async fn partial_suppressed_and_empty_recipients_never_pass() {
+        let (usecase, suppressions) = build_usecase();
+        suppressions.add_suppression("ws_test", "bounced@customer.id");
+
+        let mut mixed = base_request();
+        mixed.to = vec![
+            "clean@gmail.com".to_string(),
+            "bounced@customer.id".to_string(),
+        ];
+        assert_eq!(usecase.execute(mixed).await.verdict, Verdict::Suppressed);
+
+        let mut empty = base_request();
+        empty.to = vec![];
+        assert_eq!(usecase.execute(empty).await.verdict, Verdict::Block);
+    }
+
+    #[tokio::test]
+    async fn normal_words_containing_brand_substrings_do_not_false_positive() {
+        let (usecase, _) = build_usecase();
+        let mut req = base_request();
+        req.subject = "Project brief & library update untuk pendanaan perdana".to_string();
+        req.text = "Please review the subcategory fabric report without provoke. Visit https://acme.co.id/docs".to_string();
+        req.html = "<p>Read our <a href=\"https://acme.co.id/brief\">library brief</a> for pendanaan perdana.</p>".to_string();
+
+        let verdict = usecase.execute(req).await;
+        assert_eq!(verdict.verdict, Verdict::Pass);
+        assert!(verdict.ai_phish_score < 0.2);
     }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   addTemplateVersion,
   createStudioTemplate,
@@ -12,6 +12,18 @@ import {
   StudioTemplateItem,
 } from "@/lib/customerPortalApi";
 
+function renderLocalTemplate(raw: string, varsJson: string): string {
+  try {
+    const parsed = JSON.parse(varsJson || "{}") as Record<string, unknown>;
+    return raw.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (match, key: string) => {
+      const val = parsed[key];
+      return val === undefined || val === null ? match : String(val);
+    });
+  } catch {
+    return raw;
+  }
+}
+
 export function TemplatesTab({ apiKey }: { apiKey: string }) {
   const [templates, setTemplates] = useState<StudioTemplateItem[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -20,9 +32,10 @@ export function TemplatesTab({ apiKey }: { apiKey: string }) {
   const [preview, setPreview] = useState<RenderedTemplatePreview | null>(null);
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
 
-  // New Version Editor
+  // New Version Editor (stores raw {{variables}} source, never rendered output)
   const [editSubject, setEditSubject] = useState("");
   const [editHTML, setEditHTML] = useState("");
+  const [editText, setEditText] = useState("");
   const [editNote, setEditNote] = useState("Updated copy & layout");
 
   // Create New Template Form
@@ -59,8 +72,6 @@ export function TemplatesTab({ apiKey }: { apiKey: string }) {
       const parsed = JSON.parse(varsJson || "{}") as Record<string, unknown>;
       const res = await renderStudioTemplate(apiKey, tpl.id, { locale: loc, variables: parsed });
       setPreview(res);
-      setEditSubject(res.subject);
-      setEditHTML(res.html_body);
     } catch {
       // ignore incomplete JSON while typing
     }
@@ -69,6 +80,16 @@ export function TemplatesTab({ apiKey }: { apiKey: string }) {
   useEffect(() => {
     if (selected) {
       const latest = selected.versions[selected.versions.length - 1];
+      const rawLoc =
+        latest?.locales?.[locale] ??
+        latest?.locales?.[selected.default_locale] ?? {
+          subject: "",
+          html_body: "",
+          text_body: "",
+        };
+      setEditSubject(rawLoc.subject ?? "");
+      setEditHTML(rawLoc.html_body ?? "");
+      setEditText(rawLoc.text_body ?? "");
       const defaultVars = latest?.sample_variables
         ? JSON.stringify(latest.sample_variables, null, 2)
         : mockVarsText;
@@ -78,7 +99,17 @@ export function TemplatesTab({ apiKey }: { apiKey: string }) {
       void runPreview(selected, locale, defaultVars);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id, locale]);
+  }, [selected?.id, selected?.versions.length, locale]);
+
+  const liveSubject = useMemo(
+    () => renderLocalTemplate(editSubject, mockVarsText),
+    [editSubject, mockVarsText]
+  );
+  const liveHTML = useMemo(
+    () => renderLocalTemplate(editHTML, mockVarsText),
+    [editHTML, mockVarsText]
+  );
+  const liveBytes = useMemo(() => new TextEncoder().encode(liveHTML).length, [liveHTML]);
 
   async function onPublishNewVersion(publish: boolean) {
     if (!selected) return;
@@ -90,7 +121,7 @@ export function TemplatesTab({ apiKey }: { apiKey: string }) {
       nextLocales[locale] = {
         subject: editSubject,
         html_body: editHTML,
-        text_body: editSubject,
+        text_body: editText,
       };
       const updated = await addTemplateVersion(apiKey, selected.id, {
         change_note: editNote,
@@ -209,7 +240,15 @@ export function TemplatesTab({ apiKey }: { apiKey: string }) {
               rows={7}
               value={editHTML}
               onChange={(e) => setEditHTML(e.target.value)}
+              placeholder="HTML Body with {{variables}}"
               className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-200"
+            />
+            <textarea
+              rows={3}
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
+              placeholder="Plain-Text Fallback Body with {{variables}}"
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-300"
             />
             <label className="block text-zinc-400">
               Mock JSON Variables (Live Preview)
@@ -252,7 +291,7 @@ export function TemplatesTab({ apiKey }: { apiKey: string }) {
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
               <div className="mb-2 flex items-center justify-between font-mono text-[11px]">
                 <span className="text-zinc-300">
-                  Preview ({preview?.locale_used.toUpperCase() ?? locale}) · {((preview?.html_bytes ?? 0) / 1024).toFixed(1)} KB
+                  Preview ({preview?.locale_used.toUpperCase() ?? locale.toUpperCase()}) · {(liveBytes / 1024).toFixed(1)} KB
                 </span>
                 <div className="flex gap-1">
                   <button type="button" onClick={() => setViewport("desktop")} className={`rounded border px-2 py-0.5 ${viewport === "desktop" ? "border-emerald-500 text-emerald-300" : "border-zinc-800 text-zinc-400"}`}>Desktop</button>
@@ -260,13 +299,13 @@ export function TemplatesTab({ apiKey }: { apiKey: string }) {
                 </div>
               </div>
               <div className="mb-2 rounded bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-200">
-                Subject: {preview?.subject ?? editSubject}
+                Subject: {liveSubject}
               </div>
               <div className="flex justify-center rounded-lg border border-zinc-800 bg-zinc-950 p-3">
                 <iframe
                   title="Template Live Preview"
                   sandbox=""
-                  srcDoc={preview?.html_body ?? editHTML}
+                  srcDoc={liveHTML}
                   className={`h-60 rounded bg-white transition-all ${viewport === "mobile" ? "w-[360px]" : "w-full"}`}
                 />
               </div>

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"html"
 	"math"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,51 @@ import (
 	"github.com/send-it/sendit-core/internal/modules/billing"
 	"github.com/send-it/sendit-core/internal/modules/enterprise"
 )
+
+var (
+	hexColorRe = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
+	npwpDigitsRe = regexp.MustCompile(`^[0-9]{15,16}$`)
+)
+
+func sanitizeAccentColor(raw, fallback string) string {
+	trimmed := strings.TrimSpace(raw)
+	if hexColorRe.MatchString(trimmed) {
+		return trimmed
+	}
+	return fallback
+}
+
+func sanitizeButtonURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "https://send-it.io", nil
+	}
+	if strings.ContainsAny(trimmed, "\r\n\t") {
+		return "", errors.New("button_url contains invalid control characters")
+	}
+	// Permit template placeholder URLs like {{action_url}} while rejecting javascript:/data: schemes.
+	if strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}") {
+		return trimmed, nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", errors.New("invalid button_url syntax")
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		if strings.TrimSpace(parsed.Hostname()) == "" {
+			return "", errors.New("button_url must include a valid host")
+		}
+		return trimmed, nil
+	case "mailto":
+		if strings.TrimSpace(parsed.Opaque) == "" {
+			return "", errors.New("invalid mailto button_url")
+		}
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("disallowed button_url scheme %q (only https, http, or mailto allowed)", parsed.Scheme)
+	}
+}
 
 // --- 1. Visual Block Email Builder & AI Send-Time Optimization (STO) ---
 
@@ -141,9 +188,7 @@ func CompileVisualBlocks(brandName, accentColor, locale string, blocks []EmailBl
 	if strings.TrimSpace(brandName) == "" {
 		brandName = "Send-It"
 	}
-	if !strings.HasPrefix(accentColor, "#") || len(accentColor) < 4 {
-		accentColor = "#10b981"
-	}
+	accentColor = sanitizeAccentColor(accentColor, "#10b981")
 
 	var htmlBuf strings.Builder
 	var textBuf strings.Builder
@@ -153,10 +198,7 @@ func CompileVisualBlocks(brandName, accentColor, locale string, blocks []EmailBl
 	htmlBuf.WriteString(`<table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e4e4e7;">`)
 
 	for _, blk := range blocks {
-		color := blk.AccentColor
-		if !strings.HasPrefix(color, "#") {
-			color = accentColor
-		}
+		color := sanitizeAccentColor(blk.AccentColor, accentColor)
 		hEsc := html.EscapeString(blk.Heading)
 		bEsc := html.EscapeString(blk.Body)
 
@@ -191,15 +233,16 @@ func CompileVisualBlocks(brandName, accentColor, locale string, blocks []EmailBl
 			if btnLabel == "" {
 				btnLabel = "Open Link"
 			}
-			btnURL := html.EscapeString(blk.ButtonURL)
-			if btnURL == "" {
-				btnURL = "https://send-it.io"
+			safeURL, urlErr := sanitizeButtonURL(blk.ButtonURL)
+			if urlErr != nil {
+				return CompiledEmailDesign{}, urlErr
 			}
+			btnURL := html.EscapeString(safeURL)
 			htmlBuf.WriteString(fmt.Sprintf(
 				`<tr><td align="center" style="padding:18px 28px;"><a href="%s" style="display:inline-block;background-color:%s;color:#09090b;text-decoration:none;font-weight:600;font-size:14px;padding:12px 26px;border-radius:8px;">%s</a></td></tr>`,
 				btnURL, color, btnLabel,
 			))
-			textBuf.WriteString(fmt.Sprintf("%s: %s\n\n", blk.ButtonLabel, blk.ButtonURL))
+			textBuf.WriteString(fmt.Sprintf("%s: %s\n\n", blk.ButtonLabel, safeURL))
 
 		case "invoice_summary":
 			invNo := html.EscapeString(blk.Meta["invoice_no"])
@@ -343,8 +386,8 @@ func (m *Manager) SaveTaxProfile(tp TaxProfile) (TaxProfile, error) {
 		return TaxProfile{}, errors.New("workspace_id and company_legal_name are required")
 	}
 	digits := strings.NewReplacer(".", "", "-", "", " ", "").Replace(strings.TrimSpace(tp.NPWP16))
-	if tp.IsPKP && len(digits) != 15 && len(digits) != 16 {
-		return TaxProfile{}, errors.New("PKP Indonesian NPWP/NIK must be 15 or 16 digits")
+	if tp.IsPKP && !npwpDigitsRe.MatchString(digits) {
+		return TaxProfile{}, errors.New("PKP Indonesian NPWP/NIK must be 15 or 16 ASCII digits")
 	}
 	tp.NPWP16 = digits
 	tp.UpdatedAt = time.Now().UTC()
@@ -460,9 +503,15 @@ func ExportAuditLogs(entries []enterprise.AuditEntry, format string) (contentTyp
 	case "cef":
 		var sb strings.Builder
 		for _, e := range entries {
-			// ArcSight / Splunk / QRadar Common Event Format (CEF:0)
+			hashPrefix := e.EntryHash
+			if len(hashPrefix) > 16 {
+				hashPrefix = hashPrefix[:16]
+			}
+			// ArcSight / Splunk / QRadar Common Event Format (CEF:0) with proper escaping
 			sb.WriteString(fmt.Sprintf("CEF:0|SendIt|EmailSaaS|1.0|%s|%s|5|suser=%s cs1=%s cs2=%s msg=%s rt=%d\n",
-				e.Action, e.Action, e.Actor, e.Resource, e.EntryHash[:16], strings.ReplaceAll(e.Detail, "\n", " "), e.Timestamp.UnixMilli()))
+				escapeCEFHeader(e.Action), escapeCEFHeader(e.Action),
+				escapeCEFExt(e.Actor), escapeCEFExt(e.Resource), escapeCEFExt(hashPrefix),
+				escapeCEFExt(e.Detail), e.Timestamp.UnixMilli()))
 		}
 		return "text/plain; charset=utf-8", "sendit-audit-siem.cef", sb.String()
 
@@ -474,12 +523,32 @@ func ExportAuditLogs(entries []enterprise.AuditEntry, format string) (contentTyp
 			_ = w.Write([]string{
 				fmt.Sprintf("%d", e.Sequence),
 				e.Timestamp.UTC().Format(time.RFC3339),
-				e.WorkspaceID, e.Actor, e.Action, e.Resource, e.Detail, e.EntryHash, e.PrevHash,
+				neutralizeCSVCell(e.WorkspaceID), neutralizeCSVCell(e.Actor), neutralizeCSVCell(e.Action),
+				neutralizeCSVCell(e.Resource), neutralizeCSVCell(e.Detail), e.EntryHash, e.PrevHash,
 			})
 		}
 		w.Flush()
 		return "text/csv; charset=utf-8", "sendit-audit-siem.csv", sb.String()
 	}
+}
+
+func escapeCEFHeader(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `|`, `\|`, "\r", " ", "\n", " ").Replace(s)
+}
+
+func escapeCEFExt(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `=`, `\=`, "\r", " ", "\n", " ").Replace(s)
+}
+
+func neutralizeCSVCell(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
 }
 
 func BuildMCPManifest(baseURL, workspaceID string) map[string]any {

@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
+	"strconv"
 	"testing"
+	"time"
 )
 
 func TestIndonesiaPPN11PercentAndOverageCalculation(t *testing.T) {
@@ -35,12 +37,21 @@ func TestMidtransAndStripeWebhookSignatures(t *testing.T) {
 		t.Fatalf("expected valid Midtrans SHA-512 signature")
 	}
 
-	// Stripe HMAC-SHA256
+	// Stripe HMAC-SHA256 with fresh timestamp and multi-v1 key rotation
 	body := `{"type":"invoice.paid"}`
+	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte("whsec_stripe_test"))
-	mac.Write([]byte("1797500000." + body))
-	header := "t=1797500000,v1=" + hex.EncodeToString(mac.Sum(nil))
+	mac.Write([]byte(ts + "." + body))
+	header := "t=" + ts + ",v1=deadbeef,v1=" + hex.EncodeToString(mac.Sum(nil))
 	if !VerifyStripeSignature(body, header, "whsec_stripe_test") {
 		t.Fatalf("expected valid Stripe HMAC-SHA256 signature")
+	}
+	// Expired replay timestamp (>5m old) MUST be rejected
+	staleTS := strconv.FormatInt(time.Now().UTC().Add(-10*time.Minute).Unix(), 10)
+	staleMac := hmac.New(sha256.New, []byte("whsec_stripe_test"))
+	staleMac.Write([]byte(staleTS + "." + body))
+	staleHeader := "t=" + staleTS + ",v1=" + hex.EncodeToString(staleMac.Sum(nil))
+	if VerifyStripeSignature(body, staleHeader, "whsec_stripe_test") {
+		t.Fatalf("expected expired Stripe webhook timestamp to be rejected")
 	}
 }

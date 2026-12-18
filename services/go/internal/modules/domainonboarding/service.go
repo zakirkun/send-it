@@ -10,12 +10,19 @@ import (
 	"encoding/pem"
 	"errors"
 	"net"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/send-it/sendit-core/internal/infrastructure/crypto/dkim"
 	"github.com/send-it/sendit-core/internal/infrastructure/dns"
+)
+
+var (
+	domainLabelRe  = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	dkimSelectorRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 )
 
 // Onboarding statuses forming the user + admin domain approval lifecycle.
@@ -90,13 +97,61 @@ type Domain struct {
 	ReviewedBy          string            `json:"reviewed_by,omitempty"`
 	ReviewNotes         string            `json:"review_notes,omitempty"`
 	RejectionReason     string            `json:"rejection_reason,omitempty"`
-	Records             []DNSRecord       `json:"records"`
-	History             []OnboardingEvent `json:"history"`
-	PrivateKeyPEM       string            `json:"-"` // Never exposed via JSON
-	LastDNSCheckAt      *time.Time        `json:"last_dns_check_at,omitempty"`
-	SubmittedForReviewAt *time.Time       `json:"submitted_for_review_at,omitempty"`
-	ApprovedAt          *time.Time        `json:"approved_at,omitempty"`
-	CreatedAt           time.Time         `json:"created_at"`
+	Records               []DNSRecord       `json:"records"`
+	History               []OnboardingEvent `json:"history"`
+	PrivateKeyPEM         string            `json:"-"` // Never exposed via JSON
+	PrimaryPubKeyB64      string            `json:"-"`
+	RotationSelector      string            `json:"dkim_rotation_selector,omitempty"`
+	RotationPrivateKeyPEM string            `json:"-"` // Retained for zero-downtime key rotation
+	RotationPubKeyB64     string            `json:"-"`
+	LastDNSCheckAt        *time.Time        `json:"last_dns_check_at,omitempty"`
+	SubmittedForReviewAt  *time.Time        `json:"submitted_for_review_at,omitempty"`
+	ApprovedAt            *time.Time        `json:"approved_at,omitempty"`
+	CreatedAt             time.Time         `json:"created_at"`
+}
+
+func cloneDomain(d *Domain) Domain {
+	if d == nil {
+		return Domain{}
+	}
+	cp := *d
+	if d.Records != nil {
+		cp.Records = make([]DNSRecord, len(d.Records))
+		copy(cp.Records, d.Records)
+	}
+	if d.History != nil {
+		cp.History = make([]OnboardingEvent, len(d.History))
+		copy(cp.History, d.History)
+	}
+	if d.LastDNSCheckAt != nil {
+		t := *d.LastDNSCheckAt
+		cp.LastDNSCheckAt = &t
+	}
+	if d.SubmittedForReviewAt != nil {
+		t := *d.SubmittedForReviewAt
+		cp.SubmittedForReviewAt = &t
+	}
+	if d.ApprovedAt != nil {
+		t := *d.ApprovedAt
+		cp.ApprovedAt = &t
+	}
+	return cp
+}
+
+func isValidHostname(domain string) bool {
+	if len(domain) < 4 || len(domain) > 253 {
+		return false
+	}
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, lbl := range labels {
+		if !domainLabelRe.MatchString(lbl) {
+			return false
+		}
+	}
+	return true
 }
 
 type OnboardingStats struct {
@@ -140,8 +195,7 @@ func (m *Manager) CreateOnboarding(workspaceID string, req CreateRequest) (Domai
 	domain = strings.TrimPrefix(domain, "http://")
 	domain = strings.TrimSuffix(domain, "/")
 
-	if domain == "" || !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") ||
-		strings.HasSuffix(domain, ".") || strings.ContainsAny(domain, " /@:_") {
+	if !isValidHostname(domain) {
 		return Domain{}, errors.New("invalid domain name (e.g. mail.yourdomain.com)")
 	}
 	if disallowedPublicDomains[domain] {
@@ -159,16 +213,33 @@ func (m *Manager) CreateOnboarding(workspaceID string, req CreateRequest) (Domai
 	if selector == "" {
 		selector = "s1"
 	}
+	if !dkimSelectorRe.MatchString(selector) {
+		return Domain{}, errors.New("invalid DKIM selector (use lowercase alphanumeric and hyphens, max 32 chars)")
+	}
 	rotSelector := "s2"
 	if selector == "s2" {
 		rotSelector = "s3"
 	}
 
+	// Pre-check duplicates BEFORE expensive RSA-2048 key generation to prevent CPU DoS.
+	m.mu.RLock()
+	for _, existing := range m.domains {
+		if existing.WorkspaceID == workspaceID && existing.DomainName == domain {
+			m.mu.RUnlock()
+			return Domain{}, errors.New("domain already exists in this workspace")
+		}
+		if existing.DomainName == domain && existing.OnboardingStatus == StatusApprovedLive {
+			m.mu.RUnlock()
+			return Domain{}, errors.New("domain is already actively verified and approved in another workspace")
+		}
+	}
+	m.mu.RUnlock()
+
 	s1Priv, s1PubB64, err := generateDKIM2048()
 	if err != nil {
 		return Domain{}, err
 	}
-	_, s2PubB64, err := generateDKIM2048()
+	s2Priv, s2PubB64, err := generateDKIM2048()
 	if err != nil {
 		return Domain{}, err
 	}
@@ -201,9 +272,13 @@ func (m *Manager) CreateOnboarding(workspaceID string, req CreateRequest) (Domai
 		DKIMStatus:        "pending",
 		DMARCStatus:       "missing",
 		DMARCPolicy:       "none",
-		OnboardingStatus:  StatusDraftDNSPending,
-		AssignedPool:      "pool_probation_ses",
-		PrivateKeyPEM:     s1Priv,
+		OnboardingStatus:      StatusDraftDNSPending,
+		AssignedPool:          "pool_probation_ses",
+		PrivateKeyPEM:         s1Priv,
+		PrimaryPubKeyB64:      s1PubB64,
+		RotationSelector:      rotSelector,
+		RotationPrivateKeyPEM: s2Priv,
+		RotationPubKeyB64:     s2PubB64,
 		Records: []DNSRecord{
 			{
 				Purpose:  "ownership",
@@ -277,7 +352,33 @@ func (m *Manager) CreateOnboarding(workspaceID string, req CreateRequest) (Domai
 		}
 	}
 	m.domains[id] = d
-	return *d, nil
+	return cloneDomain(d), nil
+}
+
+// GetDKIMSigner resolves a live 2048-bit RSA DKIM signer for an approved sending domain.
+func (m *Manager) GetDKIMSigner(domainName string) *dkim.Signer {
+	target := strings.ToLower(strings.TrimSpace(domainName))
+	if target == "" {
+		return nil
+	}
+	m.mu.RLock()
+	var privPEM, selector string
+	for _, d := range m.domains {
+		if d.DomainName == target && d.OnboardingStatus == StatusApprovedLive && d.PrivateKeyPEM != "" {
+			privPEM = d.PrivateKeyPEM
+			selector = d.DKIMSelector
+			break
+		}
+	}
+	m.mu.RUnlock()
+	if privPEM == "" {
+		return nil
+	}
+	signer, err := dkim.LoadFromPEMBytes(target, selector, []byte(privPEM))
+	if err != nil {
+		return nil
+	}
+	return signer
 }
 
 func (m *Manager) List(workspaceID string) []Domain {
@@ -286,7 +387,7 @@ func (m *Manager) List(workspaceID string) []Domain {
 	out := make([]Domain, 0)
 	for _, d := range m.domains {
 		if d.WorkspaceID == workspaceID {
-			out = append(out, *d)
+			out = append(out, cloneDomain(d))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
@@ -300,7 +401,7 @@ func (m *Manager) Get(workspaceID, domainID string) (Domain, bool) {
 	if !ok || (workspaceID != "" && d.WorkspaceID != workspaceID) {
 		return Domain{}, false
 	}
-	return *d, true
+	return cloneDomain(d), true
 }
 
 func (m *Manager) GetByDomainName(workspaceID, domainName string) (Domain, bool) {
@@ -309,7 +410,7 @@ func (m *Manager) GetByDomainName(workspaceID, domainName string) (Domain, bool)
 	defer m.mu.RUnlock()
 	for _, d := range m.domains {
 		if d.WorkspaceID == workspaceID && d.DomainName == target {
-			return *d, true
+			return cloneDomain(d), true
 		}
 	}
 	return Domain{}, false
@@ -336,6 +437,13 @@ func (m *Manager) Verify(ctx context.Context, workspaceID, domainID string) (Dom
 	}
 	domainName := d.DomainName
 	selectorHost := d.DKIMSelector + "._domainkey." + domainName
+	rotSelector := d.RotationSelector
+	if rotSelector == "" {
+		rotSelector = "s2"
+	}
+	rotSelectorHost := rotSelector + "._domainkey." + domainName
+	expectedS1Pub := d.PrimaryPubKeyB64
+	expectedS2Pub := d.RotationPubKeyB64
 	verifyHost := "_sendit-verify." + domainName
 	verifyToken := d.VerificationToken
 	returnPathHost := d.ReturnPathDomain
@@ -350,7 +458,7 @@ func (m *Manager) Verify(ctx context.Context, workspaceID, domainID string) (Dom
 	ownershipOK := false
 	if txts, err := m.txtFn(lookupCtx, verifyHost); err == nil {
 		for _, t := range txts {
-			if strings.Contains(strings.TrimSpace(t), verifyToken) {
+			if strings.TrimSpace(t) == verifyToken {
 				ownershipOK = true
 				break
 			}
@@ -360,23 +468,37 @@ func (m *Manager) Verify(ctx context.Context, workspaceID, domainID string) (Dom
 	dkimVerified := false
 	if txts, err := m.txtFn(lookupCtx, selectorHost); err == nil {
 		for _, txt := range txts {
-			if strings.Contains(txt, "v=DKIM1") && strings.Contains(txt, "p=") {
+			if matchesDKIMPublicKey(txt, expectedS1Pub) {
 				dkimVerified = true
 				break
 			}
 		}
 	}
 
-	returnPathOK := audit.SPF == "pass"
+	dkimRotationOK := false
+	if expectedS2Pub != "" {
+		if txts, err := m.txtFn(lookupCtx, rotSelectorHost); err == nil {
+			for _, txt := range txts {
+				if matchesDKIMPublicKey(txt, expectedS2Pub) {
+					dkimRotationOK = true
+					break
+				}
+			}
+		}
+	}
+
+	returnPathOK := false
 	if cname, err := m.cnameFn(lookupCtx, returnPathHost); err == nil {
-		if strings.Contains(strings.ToLower(cname), "return.send-it.io") {
+		cleanCNAME := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cname)), ".")
+		if cleanCNAME == "return.send-it.io" {
 			returnPathOK = true
 		}
 	}
 
 	trackingOK := false
 	if cname, err := m.cnameFn(lookupCtx, trackingHost); err == nil {
-		if strings.Contains(strings.ToLower(cname), "trk.send-it.io") {
+		cleanCNAME := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cname)), ".")
+		if cleanCNAME == "trk.send-it.io" {
 			trackingOK = true
 		}
 	}
@@ -413,6 +535,8 @@ func (m *Manager) Verify(ctx context.Context, workspaceID, domainID string) (Dom
 			d.Records[i].Verified = ownershipOK
 		case "dkim_primary":
 			d.Records[i].Verified = dkimVerified
+		case "dkim_rotation":
+			d.Records[i].Verified = dkimRotationOK
 		case "return_path":
 			d.Records[i].Verified = returnPathOK
 		case "dmarc":
@@ -428,7 +552,7 @@ func (m *Manager) Verify(ctx context.Context, workspaceID, domainID string) (Dom
 		d.ChecklistProgress = (verifiedCount * 100) / len(d.Records)
 	}
 
-	// Required DNS records for core sending readiness: Ownership + DKIM Primary + Return-Path/SPF
+	// Required DNS records for core sending readiness: Ownership + DKIM Primary + Return-Path CNAME
 	d.IsVerified = ownershipOK && dkimVerified && returnPathOK
 	if d.IsVerified && (d.OnboardingStatus == StatusDraftDNSPending || d.OnboardingStatus == StatusRejected) {
 		d.OnboardingStatus = StatusDNSVerifiedPendingAdmin
@@ -440,10 +564,26 @@ func (m *Manager) Verify(ctx context.Context, workspaceID, domainID string) (Dom
 			Timestamp: now,
 		})
 	}
-	return *d, nil
+	return cloneDomain(d), nil
 }
 
-// SubmitForReview allows users to explicitly submit (or resubmit after rejection) their domain + use-case notes.
+func matchesDKIMPublicKey(txt, expectedPubB64 string) bool {
+	if expectedPubB64 == "" {
+		return false
+	}
+	compact := strings.NewReplacer(" ", "", "\t", "", "\"", "").Replace(txt)
+	if !strings.Contains(compact, "v=DKIM1") {
+		return false
+	}
+	for _, part := range strings.Split(compact, ";") {
+		if strings.HasPrefix(part, "p=") {
+			return strings.TrimPrefix(part, "p=") == expectedPubB64
+		}
+	}
+	return false
+}
+
+// SubmitForReview allows users to explicitly submit (or resubmit after rejection) their verified domain + use-case notes.
 func (m *Manager) SubmitForReview(workspaceID, domainID, useCaseNotes, actor string) (Domain, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -453,6 +593,12 @@ func (m *Manager) SubmitForReview(workspaceID, domainID, useCaseNotes, actor str
 	}
 	if d.OnboardingStatus == StatusSuspended {
 		return Domain{}, errors.New("suspended domains require direct Trust & Safety appeal")
+	}
+	if d.OnboardingStatus == StatusApprovedLive {
+		return Domain{}, errors.New("domain is already approved and live")
+	}
+	if !d.IsVerified {
+		return Domain{}, errors.New("required DNS records (ownership TXT, DKIM primary, return-path CNAME) must be verified before submitting for review")
 	}
 	if strings.TrimSpace(useCaseNotes) != "" {
 		d.UseCaseNotes = strings.TrimSpace(useCaseNotes)
@@ -467,7 +613,7 @@ func (m *Manager) SubmitForReview(workspaceID, domainID, useCaseNotes, actor str
 		Note:      "Submitted for Admin review: " + d.UseCaseNotes,
 		Timestamp: now,
 	})
-	return *d, nil
+	return cloneDomain(d), nil
 }
 
 // --- Admin Trust & Safety Operations ---
@@ -482,7 +628,7 @@ func (m *Manager) AdminList(statusFilter string) []Domain {
 		if filter != "" && filter != "all" && d.OnboardingStatus != filter {
 			continue
 		}
-		out = append(out, *d)
+		out = append(out, cloneDomain(d))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
@@ -541,7 +687,7 @@ func (m *Manager) AdminOverrideDNS(domainID, adminActor, note string) (Domain, e
 		Note:      note,
 		Timestamp: now,
 	})
-	return *d, nil
+	return cloneDomain(d), nil
 }
 
 // AdminApprove approves a domain for production sending and assigns its KumoMTA/SES egress pool.
@@ -551,6 +697,12 @@ func (m *Manager) AdminApprove(domainID string, req AdminApproveRequest) (Domain
 	d, ok := m.domains[domainID]
 	if !ok {
 		return Domain{}, errors.New("domain not found")
+	}
+	// Enforce unique approved_live ownership across workspaces to prevent cross-tenant hijack.
+	for _, other := range m.domains {
+		if other.ID != d.ID && other.DomainName == d.DomainName && other.OnboardingStatus == StatusApprovedLive {
+			return Domain{}, errors.New("domain is already approved_live in another workspace")
+		}
 	}
 	pool := strings.TrimSpace(req.AssignedPool)
 	if pool == "" {
@@ -573,7 +725,7 @@ func (m *Manager) AdminApprove(domainID string, req AdminApproveRequest) (Domain
 		Note:      "Approved for live sending on " + pool + " (" + d.ReviewNotes + ")",
 		Timestamp: now,
 	})
-	return *d, nil
+	return cloneDomain(d), nil
 }
 
 // AdminReject declines a domain onboarding application with an actionable reason for the user.
@@ -597,7 +749,7 @@ func (m *Manager) AdminReject(domainID, adminActor, reason string) (Domain, erro
 		Note:      d.RejectionReason,
 		Timestamp: now,
 	})
-	return *d, nil
+	return cloneDomain(d), nil
 }
 
 // AdminSuspend immediately suspends an active domain (blocks outbound sends from that domain).
@@ -621,7 +773,7 @@ func (m *Manager) AdminSuspend(domainID, adminActor, reason string) (Domain, err
 		Note:      d.RejectionReason,
 		Timestamp: now,
 	})
-	return *d, nil
+	return cloneDomain(d), nil
 }
 
 func generateDKIM2048() (privPEM string, pubBase64 string, err error) {

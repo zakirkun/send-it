@@ -10,11 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/send-it/sendit-core/internal/infrastructure/netguard"
 )
 
 type Endpoint struct {
@@ -60,11 +63,22 @@ type Dispatcher struct {
 	maxHistory   int
 }
 
+func cloneEndpoint(ep *Endpoint) Endpoint {
+	if ep == nil {
+		return Endpoint{}
+	}
+	cp := *ep
+	if ep.SubscribedEvents != nil {
+		cp.SubscribedEvents = append([]string(nil), ep.SubscribedEvents...)
+	}
+	return cp
+}
+
 func NewDispatcher() *Dispatcher {
 	return &Dispatcher{
 		endpoints:  make(map[string]*Endpoint),
 		deliveries: make([]*Delivery, 0, 100),
-		client:     &http.Client{Timeout: 5 * time.Second},
+		client:     netguard.NewSafeHTTPClient(5 * time.Second),
 		// Exponential backoff schedule for Phase 1 worker
 		retryDelays: []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second},
 		maxHistory:  250,
@@ -74,8 +88,8 @@ func NewDispatcher() *Dispatcher {
 // Register creates a webhook endpoint and returns its HMAC-SHA256 signing secret ONCE.
 func (d *Dispatcher) Register(workspaceID, targetURL string, events []string) (Endpoint, string, error) {
 	trimmed := strings.TrimSpace(targetURL)
-	if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
-		return Endpoint{}, "", errors.New("webhook url must start with http:// or https://")
+	if _, err := netguard.ValidateOutboundURL(trimmed); err != nil {
+		return Endpoint{}, "", fmt.Errorf("unsafe webhook url: %w", err)
 	}
 	if len(events) == 0 {
 		events = []string{"*"}
@@ -92,7 +106,7 @@ func (d *Dispatcher) Register(workspaceID, targetURL string, events []string) (E
 		ID:               id,
 		WorkspaceID:      workspaceID,
 		URL:              trimmed,
-		SubscribedEvents: events,
+		SubscribedEvents: append([]string(nil), events...),
 		SigningSecret:    secret,
 		SecretPrefix:     secret[:14] + "...",
 		IsActive:         true,
@@ -102,7 +116,7 @@ func (d *Dispatcher) Register(workspaceID, targetURL string, events []string) (E
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.endpoints[id] = ep
-	return *ep, secret, nil
+	return cloneEndpoint(ep), secret, nil
 }
 
 func (d *Dispatcher) ListEndpoints(workspaceID string) []Endpoint {
@@ -111,7 +125,7 @@ func (d *Dispatcher) ListEndpoints(workspaceID string) []Endpoint {
 	out := make([]Endpoint, 0)
 	for _, ep := range d.endpoints {
 		if ep.WorkspaceID == workspaceID {
-			out = append(out, *ep)
+			out = append(out, cloneEndpoint(ep))
 		}
 	}
 	return out
@@ -122,7 +136,7 @@ func (d *Dispatcher) ListAllEndpoints() []Endpoint {
 	defer d.mu.RUnlock()
 	out := make([]Endpoint, 0, len(d.endpoints))
 	for _, ep := range d.endpoints {
-		out = append(out, *ep)
+		out = append(out, cloneEndpoint(ep))
 	}
 	return out
 }
@@ -135,7 +149,7 @@ func (d *Dispatcher) ToggleEndpointActive(endpointID string, active bool) (Endpo
 		return Endpoint{}, errors.New("webhook endpoint not found")
 	}
 	ep.IsActive = active
-	return *ep, nil
+	return cloneEndpoint(ep), nil
 }
 
 func (d *Dispatcher) DeleteEndpoint(workspaceID, endpointID string) bool {
@@ -281,8 +295,8 @@ func (d *Dispatcher) Replay(ctx context.Context, workspaceID, deliveryID string)
 	}
 	ep := d.endpoints[target.EndpointID]
 	d.mu.RUnlock()
-	if ep == nil {
-		return Delivery{}, errors.New("webhook endpoint no longer exists")
+	if ep == nil || !ep.IsActive {
+		return Delivery{}, errors.New("webhook endpoint is paused or no longer exists")
 	}
 
 	d.attemptOnce(ctx, ep, target)
@@ -305,6 +319,14 @@ func (d *Dispatcher) deliverWithRetry(ep *Endpoint, del *Delivery) {
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
 			time.Sleep(d.retryDelays[attempt-1])
+			// Stop retrying if endpoint was deleted or paused in the meantime.
+			d.mu.RLock()
+			live, exists := d.endpoints[ep.ID]
+			active := exists && live.IsActive
+			d.mu.RUnlock()
+			if !active {
+				return
+			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		ok := d.attemptOnce(ctx, ep, del)
@@ -316,6 +338,10 @@ func (d *Dispatcher) deliverWithRetry(ep *Endpoint, del *Delivery) {
 }
 
 func (d *Dispatcher) attemptOnce(ctx context.Context, ep *Endpoint, del *Delivery) bool {
+	if _, err := netguard.ValidateOutboundURL(ep.URL); err != nil {
+		d.updateDelivery(del, 0, "failed", err.Error())
+		return false
+	}
 	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
 	sig := SignPayload(del.PayloadJSON, ts, ep.SigningSecret)
 
@@ -335,7 +361,10 @@ func (d *Dispatcher) attemptOnce(ctx context.Context, ep *Endpoint, del *Deliver
 		d.updateDelivery(del, 0, "failed", err.Error())
 		return false
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+	}()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		d.updateDelivery(del, resp.StatusCode, "delivered", "")

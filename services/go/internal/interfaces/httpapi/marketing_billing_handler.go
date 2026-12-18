@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -174,14 +173,22 @@ func (s *Server) handleEraseContactDSAR(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	if hold, active := s.compliance.HasActiveLegalHold(principal.WorkspaceID); active {
+		writeError(w, http.StatusConflict, "legal_hold_active",
+			"DSAR erasure blocked by active regulatory Legal Hold ("+hold.Authority+" ref "+hold.ReferenceCode+").")
+		return
+	}
 	origEmail, erasedContact, err := s.audiences.EraseDSAR(principal.WorkspaceID, r.PathValue("id"), r.RemoteAddr)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 		return
 	}
 	if origEmail != "" {
-		s.messages.AddSuppression(principal.WorkspaceID, origEmail, "unsubscribe", "")
-		_ = s.guard.AddSuppression(r.Context(), principal.WorkspaceID, origEmail, "dsar_erase")
+		_ = s.messages.ScrubSubjectPII(principal.WorkspaceID, origEmail)
+		_ = s.customerPortal.ScrubSubjectPII(principal.WorkspaceID, origEmail)
+		_ = s.engagement.ScrubSubjectPII(principal.WorkspaceID, origEmail)
+		s.messages.AddSuppression(principal.WorkspaceID, origEmail, "dsar_erasure", "")
+		_ = s.guard.AddSuppression(r.Context(), principal.WorkspaceID, origEmail, "dsar_erasure")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "erased_uupdp_gdpr",
@@ -350,18 +357,26 @@ func (s *Server) handleSendCampaign(w http.ResponseWriter, r *http.Request) {
 		}
 		stats.TotalTargeted++
 
-		tok, _ := s.tracking.Encode(tracking.TokenPayload{
+		unsubTok, _ := s.tracking.Encode(tracking.TokenPayload{
+			Purpose:     tracking.PurposeUnsub,
+			WorkspaceID: principal.WorkspaceID,
+			CampaignID:  cmp.ID,
+			MessageID:   cmp.ID + "_" + c.ID,
+			Email:       c.Email,
+		})
+		openTok, _ := s.tracking.Encode(tracking.TokenPayload{
+			Purpose:     tracking.PurposeOpen,
 			WorkspaceID: principal.WorkspaceID,
 			CampaignID:  cmp.ID,
 			MessageID:   cmp.ID + "_" + c.ID,
 			Email:       c.Email,
 		})
 		if sampleUnsubToken == "" {
-			sampleUnsubToken = tok
+			sampleUnsubToken = unsubTok
 		}
 
-		unsubURL := fmt.Sprintf("%s/t/unsub/%s", s.publicBaseURL, tok)
-		openPixelURL := fmt.Sprintf("%s/t/open/%s", s.publicBaseURL, tok)
+		unsubURL := fmt.Sprintf("%s/t/unsub/%s", s.publicBaseURL, unsubTok)
+		openPixelURL := fmt.Sprintf("%s/t/open/%s", s.publicBaseURL, openTok)
 
 		vars := map[string]string{
 			"email":           c.Email,
@@ -415,7 +430,7 @@ func (s *Server) handleSendCampaign(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTrackOpen(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSuffix(r.PathValue("token"), ".gif")
-	if payload, err := s.tracking.Decode(token); err == nil {
+	if payload, err := s.tracking.DecodeForPurpose(token, tracking.PurposeOpen); err == nil {
 		s.campaigns.IncrementEngagement(payload.CampaignID, "open")
 		s.webhooks.Emit(payload.WorkspaceID, "email.opened", map[string]any{
 			"campaign_id": payload.CampaignID,
@@ -430,7 +445,7 @@ func (s *Server) handleTrackOpen(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTrackClick(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.tracking.Decode(r.PathValue("token"))
+	payload, err := s.tracking.DecodeForPurpose(r.PathValue("token"), tracking.PurposeClick)
 	if err != nil || !tracking.IsSafeRedirectURL(payload.TargetURL) {
 		writeError(w, http.StatusBadRequest, "invalid_link", "Invalid or unsafe tracking link.")
 		return
@@ -446,7 +461,7 @@ func (s *Server) handleTrackClick(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRFC8058Unsubscribe(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.tracking.Decode(r.PathValue("token"))
+	payload, err := s.tracking.DecodeForPurpose(r.PathValue("token"), tracking.PurposeUnsub)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_token", "Invalid unsubscribe token.")
 		return
@@ -488,7 +503,7 @@ func (s *Server) handleBillingSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetSubscription(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticate(w, r, "")
+	principal, ok := s.authenticate(w, r, "billing:manage")
 	if !ok {
 		return
 	}
@@ -499,7 +514,11 @@ func (s *Server) handleSetSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	sub, err := s.billing.SetSubscription(principal.WorkspaceID, req.PlanCode, req.Currency, req.Gateway)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "billing_error", err.Error())
+		code := http.StatusBadRequest
+		if strings.Contains(err.Error(), "subscription_frozen") {
+			code = http.StatusForbidden
+		}
+		writeError(w, code, "billing_error", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -509,13 +528,17 @@ func (s *Server) handleSetSubscription(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMidtransWebhook(w http.ResponseWriter, r *http.Request) {
-	serverKey := os.Getenv("MIDTRANS_SERVER_KEY")
+	serverKey := strings.TrimSpace(os.Getenv("MIDTRANS_SERVER_KEY"))
+	if serverKey == "" {
+		writeError(w, http.StatusServiceUnavailable, "webhook_not_configured", "MIDTRANS_SERVER_KEY is not configured; refusing unverified webhook.")
+		return
+	}
 	var payload dto.MidtransWebhookPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := decodeJSON(r, &payload); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed Midtrans webhook.")
 		return
 	}
-	if serverKey != "" && !billing.VerifyMidtransSignature(payload.OrderID, payload.StatusCode, payload.GrossAmount, serverKey, payload.SignatureKey) {
+	if !billing.VerifyMidtransSignature(payload.OrderID, payload.StatusCode, payload.GrossAmount, serverKey, payload.SignatureKey) {
 		writeError(w, http.StatusUnauthorized, "invalid_signature", "Midtrans SHA-512 signature mismatch.")
 		return
 	}
@@ -523,13 +546,17 @@ func (s *Server) handleMidtransWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
-	secret := os.Getenv("STRIPE_WEBHOOK_SECRET")
+	secret := strings.TrimSpace(os.Getenv("STRIPE_WEBHOOK_SECRET"))
+	if secret == "" {
+		writeError(w, http.StatusServiceUnavailable, "webhook_not_configured", "STRIPE_WEBHOOK_SECRET is not configured; refusing unverified webhook.")
+		return
+	}
 	rawBytes, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Failed to read Stripe payload.")
 		return
 	}
-	if secret != "" && !billing.VerifyStripeSignature(string(rawBytes), r.Header.Get("Stripe-Signature"), secret) {
+	if !billing.VerifyStripeSignature(string(rawBytes), r.Header.Get("Stripe-Signature"), secret) {
 		writeError(w, http.StatusUnauthorized, "invalid_signature", "Stripe webhook signature mismatch.")
 		return
 	}

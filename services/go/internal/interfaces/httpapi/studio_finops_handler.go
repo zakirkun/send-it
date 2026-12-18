@@ -135,7 +135,7 @@ func (s *Server) handleBillingSelfServeOverview(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleSaveTaxProfile(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticate(w, r, "")
+	principal, ok := s.authenticate(w, r, "billing:manage")
 	if !ok {
 		return
 	}
@@ -155,7 +155,7 @@ func (s *Server) handleSaveTaxProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSaveSpendCap(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticate(w, r, "")
+	principal, ok := s.authenticate(w, r, "billing:manage")
 	if !ok {
 		return
 	}
@@ -175,7 +175,7 @@ func (s *Server) handleSaveSpendCap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSelfServeEFaktur(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticate(w, r, "")
+	principal, ok := s.authenticate(w, r, "billing:manage")
 	if !ok {
 		return
 	}

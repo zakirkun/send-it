@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { AgencyInboundTab } from "@/components/AgencyInboundTab";
 import { BroadcastsTab } from "@/components/BroadcastsTab";
@@ -24,6 +23,7 @@ import {
   fetchLogs,
   GuardCheckResponse,
   HealthResponse,
+  IS_DEV_AUTH_ENABLED,
   MessageLogItem,
   runGuardCheck,
   sendTestEmail,
@@ -86,7 +86,7 @@ type TabKey =
 
 export default function ConsolePage() {
   const [activeTab, setActiveTab] = useState<TabKey>("sandbox");
-  const [apiKey, setApiKey] = useState("sk_test_dev_sendit_001");
+  const [apiKey, setApiKey] = useState(IS_DEV_AUTH_ENABLED ? "sk_test_dev_sendit_001" : "");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthErr, setHealthErr] = useState<string | null>(null);
 
@@ -121,13 +121,15 @@ export default function ConsolePage() {
       setHealth(null);
       setHealthErr(e instanceof Error ? e.message : "offline");
     }
-    try {
-      const logResp = await fetchLogs(apiKey);
-      setLogs(logResp.items ?? []);
-      setTrustTier(logResp.trust_tier ?? "T2");
-      setTrustScore(logResp.trust_score ?? null);
-    } catch {
-      // API unreachable
+    if (apiKey.trim()) {
+      try {
+        const logResp = await fetchLogs(apiKey);
+        setLogs(logResp.items ?? []);
+        setTrustTier(logResp.trust_tier ?? "T2");
+        setTrustScore(logResp.trust_score ?? null);
+      } catch {
+        // API unreachable or unauthenticated
+      }
     }
     try {
       const stRes = await fetch(`${API_BASE}/v1/status`, { cache: "no-store" });
@@ -275,26 +277,43 @@ export default function ConsolePage() {
               {trustScore !== null ? ` (${trustScore})` : ""}
             </span>
           </div>
-          <select
-            value={sessionLabel ? "__session__" : apiKey}
-            onChange={(e) => {
-              if (e.target.value !== "__session__") {
-                setSessionLabel(null);
-                setApiKey(e.target.value);
-              }
-            }}
-            className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-200 focus:border-emerald-500 focus:outline-none"
-          >
-            {sessionLabel && <option value="__session__">{sessionLabel}</option>}
-            <option value="sk_test_dev_sendit_001">Workspace T2 (Standard)</option>
-            <option value="sk_live_dev_sendit_t0">Workspace T0 (Sandbox)</option>
-          </select>
-          <Link
-            href="/admin"
-            className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 font-mono text-xs text-amber-300 transition hover:bg-amber-500/25"
-          >
-            Internal Admin →
-          </Link>
+          {IS_DEV_AUTH_ENABLED ? (
+            <select
+              value={sessionLabel ? "__session__" : apiKey}
+              onChange={(e) => {
+                if (e.target.value !== "__session__") {
+                  setSessionLabel(null);
+                  setApiKey(e.target.value);
+                }
+              }}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-200 focus:border-emerald-500 focus:outline-none"
+            >
+              {sessionLabel && <option value="__session__">{sessionLabel}</option>}
+              <option value="sk_test_dev_sendit_001">Workspace T2 (Dev)</option>
+              <option value="sk_live_dev_sendit_t0">Workspace T0 (Dev Sandbox)</option>
+            </select>
+          ) : sessionLabel ? (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-emerald-300">
+              {sessionLabel}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder="Paste sk_live_... API key"
+                className="w-48 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-200 focus:border-emerald-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setActiveTab("team_onboarding")}
+                className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-emerald-300 hover:bg-emerald-500/25"
+              >
+                Sign In
+              </button>
+            </div>
+          )}
         </div>
       </header>
 

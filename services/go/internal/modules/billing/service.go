@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -115,6 +116,15 @@ func (m *Manager) GetSubscription(workspaceID string) Subscription {
 }
 
 func (m *Manager) SetSubscription(workspaceID, planCode, currency, gateway string) (Subscription, error) {
+	return m.setSubscriptionInternal(workspaceID, planCode, currency, gateway, false)
+}
+
+// AdminSetSubscription allows Finance/Admin RBAC overrides even on chargeback_frozen workspaces.
+func (m *Manager) AdminSetSubscription(workspaceID, planCode, currency, gateway string) (Subscription, error) {
+	return m.setSubscriptionInternal(workspaceID, planCode, currency, gateway, true)
+}
+
+func (m *Manager) setSubscriptionInternal(workspaceID, planCode, currency, gateway string, adminOverride bool) (Subscription, error) {
 	planCode = strings.ToLower(strings.TrimSpace(planCode))
 	if _, ok := Catalog[planCode]; !ok {
 		return Subscription{}, errors.New("unknown plan_code (use free, starter, growth, or scale)")
@@ -131,6 +141,11 @@ func (m *Manager) SetSubscription(workspaceID, planCode, currency, gateway strin
 			gateway = "stripe"
 		}
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if existing, ok := m.subs[workspaceID]; ok && existing.Status == "chargeback_frozen" && !adminOverride {
+		return Subscription{}, errors.New("subscription_frozen: workspace is chargeback_frozen and cannot self-modify billing plan")
+	}
 	sub := &Subscription{
 		WorkspaceID: workspaceID,
 		PlanCode:    planCode,
@@ -139,13 +154,11 @@ func (m *Manager) SetSubscription(workspaceID, planCode, currency, gateway strin
 		Status:      "active",
 		UpdatedAt:   time.Now().UTC(),
 	}
-	m.mu.Lock()
 	m.subs[workspaceID] = sub
-	m.mu.Unlock()
 	return *sub, nil
 }
 
-// SetStatus updates billing standing (active | grace_period | past_due | chargeback_frozen).
+// SetStatus updates billing standing (active | grace_period | past_due | chargeback_frozen) atomically under lock.
 func (m *Manager) SetStatus(workspaceID, status string) (Subscription, error) {
 	st := strings.ToLower(strings.TrimSpace(status))
 	switch st {
@@ -153,13 +166,24 @@ func (m *Manager) SetStatus(workspaceID, status string) (Subscription, error) {
 	default:
 		return Subscription{}, errors.New("invalid billing status (use active, grace_period, past_due, or chargeback_frozen)")
 	}
-	sub := m.GetSubscription(workspaceID)
-	sub.Status = st
-	sub.UpdatedAt = time.Now().UTC()
 	m.mu.Lock()
-	m.subs[workspaceID] = &sub
-	m.mu.Unlock()
-	return sub, nil
+	defer m.mu.Unlock()
+	sub, ok := m.subs[workspaceID]
+	if !ok {
+		sub = &Subscription{
+			WorkspaceID: workspaceID,
+			PlanCode:    "starter",
+			Currency:    "IDR",
+			Gateway:     "midtrans",
+			Status:      st,
+			UpdatedAt:   time.Now().UTC(),
+		}
+		m.subs[workspaceID] = sub
+	} else {
+		sub.Status = st
+		sub.UpdatedAt = time.Now().UTC()
+	}
+	return *sub, nil
 }
 
 func (m *Manager) ListAllSubscriptions() []Subscription {
@@ -266,30 +290,54 @@ func (m *Manager) CalculateInvoice(workspaceID string) InvoicePreview {
 // VerifyMidtransSignature validates Midtrans SHA-512 webhook signature:
 // SHA512(order_id + status_code + gross_amount + server_key)
 func VerifyMidtransSignature(orderID, statusCode, grossAmount, serverKey, providedSig string) bool {
+	if strings.TrimSpace(serverKey) == "" || strings.TrimSpace(providedSig) == "" {
+		return false
+	}
 	sum := sha512.Sum512([]byte(orderID + statusCode + grossAmount + serverKey))
 	expected := hex.EncodeToString(sum[:])
-	return hmac.Equal([]byte(strings.ToLower(providedSig)), []byte(expected))
+	return hmac.Equal([]byte(strings.ToLower(strings.TrimSpace(providedSig))), []byte(expected))
 }
 
-// VerifyStripeSignature validates Stripe webhook HMAC-SHA256 header ("t=<ts>,v1=<hex>").
+// VerifyStripeSignature validates Stripe webhook HMAC-SHA256 header ("t=<ts>,v1=<hex>[,v1=<hex2>]")
+// with a 5-minute replay-attack window and multi-v1 key-rotation support.
 func VerifyStripeSignature(rawBody, sigHeader, webhookSecret string) bool {
-	var ts, v1 string
+	if strings.TrimSpace(webhookSecret) == "" || strings.TrimSpace(sigHeader) == "" {
+		return false
+	}
+	var ts string
+	var v1Sigs []string
 	for _, part := range strings.Split(sigHeader, ",") {
 		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
 		if len(kv) != 2 {
 			continue
 		}
 		if kv[0] == "t" {
-			ts = kv[1]
-		} else if kv[0] == "v1" {
-			v1 = kv[1]
+			ts = strings.TrimSpace(kv[1])
+		} else if kv[0] == "v1" && strings.TrimSpace(kv[1]) != "" {
+			v1Sigs = append(v1Sigs, strings.TrimSpace(kv[1]))
 		}
 	}
-	if ts == "" || v1 == "" {
+	if ts == "" || len(v1Sigs) == 0 {
+		return false
+	}
+	tsInt, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil {
+		return false
+	}
+	diff := time.Now().UTC().Unix() - tsInt
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > 300 {
 		return false
 	}
 	mac := hmac.New(sha256.New, []byte(webhookSecret))
 	mac.Write([]byte(ts + "." + rawBody))
 	expected := hex.EncodeToString(mac.Sum(nil))
-	return hmac.Equal([]byte(v1), []byte(expected))
+	for _, sig := range v1Sigs {
+		if hmac.Equal([]byte(strings.ToLower(sig)), []byte(expected)) {
+			return true
+		}
+	}
+	return false
 }

@@ -2,6 +2,7 @@ package customerportal
 
 import (
 	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/send-it/sendit-core/internal/infrastructure/config"
 	"github.com/send-it/sendit-core/internal/infrastructure/crypto/totp"
 )
 
@@ -26,11 +28,11 @@ const (
 // WorkspaceRoleScopes maps Customer Workspace RBAC roles to canonical API scopes.
 var WorkspaceRoleScopes = map[string][]string{
 	"owner":     {"*"},
-	"admin":     {"emails:send", "guard:check", "guard:manage", "domains:manage", "webhooks:manage", "keys:manage", "campaigns:write", "templates:manage", "streams:manage", "team:manage"},
-	"developer": {"emails:send", "guard:check", "domains:manage", "webhooks:manage", "keys:manage", "templates:manage", "streams:manage"},
-	"marketer":  {"emails:send", "guard:check", "campaigns:write", "templates:manage"},
-	"billing":   {"billing:manage"},
-	"readonly":  {"guard:check"},
+	"admin":     {"emails:send", "emails:read", "guard:check", "guard:manage", "domains:manage", "webhooks:manage", "keys:manage", "campaigns:write", "contacts:write", "templates:manage", "streams:manage", "team:manage", "verify:run", "billing:manage"},
+	"developer": {"emails:send", "emails:read", "guard:check", "domains:manage", "webhooks:manage", "keys:manage", "templates:manage", "streams:manage", "verify:run"},
+	"marketer":  {"emails:send", "emails:read", "guard:check", "campaigns:write", "contacts:write", "templates:manage", "verify:run"},
+	"billing":   {"emails:read", "billing:manage"},
+	"readonly":  {"emails:read", "guard:check"},
 }
 
 // --- 1. Customer Accounts, Sessions & Workspace Team RBAC ---
@@ -197,7 +199,97 @@ type MessageActivity struct {
 var (
 	hrefPattern = regexp.MustCompile(`https?://[^\s"'<>]+`)
 	varPattern  = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}`)
+	wsSlugClean = regexp.MustCompile(`[^a-z0-9_]+`)
 )
+
+func cloneSession(s *CustomerSession) CustomerSession {
+	if s == nil {
+		return CustomerSession{}
+	}
+	cp := *s
+	if s.Scopes != nil {
+		cp.Scopes = append([]string(nil), s.Scopes...)
+	}
+	return cp
+}
+
+func cloneSandbox(m *SandboxMessage) SandboxMessage {
+	if m == nil {
+		return SandboxMessage{}
+	}
+	cp := *m
+	if m.To != nil {
+		cp.To = append([]string(nil), m.To...)
+	}
+	if m.Links != nil {
+		cp.Links = append([]string(nil), m.Links...)
+	}
+	if m.Headers != nil {
+		cp.Headers = make(map[string]string, len(m.Headers))
+		for k, v := range m.Headers {
+			cp.Headers[k] = v
+		}
+	}
+	return cp
+}
+
+func cloneTemplate(t *EmailTemplate) EmailTemplate {
+	if t == nil {
+		return EmailTemplate{}
+	}
+	cp := *t
+	if t.Versions != nil {
+		cp.Versions = make([]TemplateVersion, len(t.Versions))
+		for i, v := range t.Versions {
+			vcp := v
+			if v.Locales != nil {
+				vcp.Locales = make(map[string]LocalizedContent, len(v.Locales))
+				for lk, lv := range v.Locales {
+					vcp.Locales[lk] = lv
+				}
+			}
+			if v.SampleVariables != nil {
+				vcp.SampleVariables = make(map[string]any, len(v.SampleVariables))
+				for vk, vv := range v.SampleVariables {
+					vcp.SampleVariables[vk] = vv
+				}
+			}
+			cp.Versions[i] = vcp
+		}
+	}
+	return cp
+}
+
+func cloneScheduled(s *ScheduledEmail) ScheduledEmail {
+	if s == nil {
+		return ScheduledEmail{}
+	}
+	cp := *s
+	if s.To != nil {
+		cp.To = append([]string(nil), s.To...)
+	}
+	if s.Variables != nil {
+		cp.Variables = make(map[string]any, len(s.Variables))
+		for k, v := range s.Variables {
+			cp.Variables[k] = v
+		}
+	}
+	return cp
+}
+
+func cloneActivity(a *MessageActivity) MessageActivity {
+	if a == nil {
+		return MessageActivity{}
+	}
+	cp := *a
+	if a.To != nil {
+		cp.To = append([]string(nil), a.To...)
+	}
+	if a.Timeline != nil {
+		cp.Timeline = append([]ActivityEvent(nil), a.Timeline...)
+	}
+	return cp
+}
 
 type Manager struct {
 	mu            sync.RWMutex
@@ -213,11 +305,16 @@ type Manager struct {
 }
 
 func NewManager(signingSecret string) *Manager {
-	if strings.TrimSpace(signingSecret) == "" {
-		signingSecret = "sendit-customer-portal-dev-session-secret"
+	trimmed := strings.TrimSpace(signingSecret)
+	if trimmed == "" {
+		if config.IsDevMode() {
+			trimmed = "sendit-customer-portal-dev-session-secret"
+		} else {
+			trimmed = randomHex(32)
+		}
 	}
 	m := &Manager{
-		signingSecret: []byte(signingSecret),
+		signingSecret: []byte(trimmed),
 		users:         make(map[string]*CustomerUser),
 		sessions:      make(map[string]*CustomerSession),
 		teamMembers:   make(map[string][]*TeamMember),
@@ -227,7 +324,9 @@ func NewManager(signingSecret string) *Manager {
 		scheduled:     make(map[string]*ScheduledEmail),
 		activities:    make(map[string]*MessageActivity),
 	}
-	m.seedDefaults()
+	if config.DevSeedsEnabled() {
+		m.seedDefaults()
+	}
 	return m
 }
 
@@ -366,40 +465,97 @@ func (m *Manager) registerInternal(id, email, fullName, password, workspaceID, r
 }
 
 func (m *Manager) Register(email, fullName, password, workspaceName string) (CustomerUser, CustomerSession, string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	normEmail := strings.ToLower(strings.TrimSpace(email))
+	if normEmail == "" || !strings.Contains(normEmail, "@") || len(password) < 8 {
+		return CustomerUser{}, CustomerSession{}, "", errors.New("valid email and password (min 8 chars) are required")
+	}
+	// Run PBKDF2 completely outside the global mutex to avoid DoS stalls.
+	salt := randomHex(16)
+	hash := pbkdf2SHA256(password, salt, userPBKDF2Iterations)
+	totpSec := totp.GenerateTOTPSecret()
+
 	wsID := newID("ws")
 	if strings.TrimSpace(workspaceName) != "" {
-		clean := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(workspaceName), " ", "_"))
+		clean := wsSlugClean.ReplaceAllString(strings.ToLower(strings.TrimSpace(workspaceName)), "_")
+		clean = strings.Trim(clean, "_")
 		if len(clean) > 16 {
 			clean = clean[:16]
 		}
-		wsID = "ws_" + clean + "_" + randomHex(2)
+		if clean != "" {
+			wsID = "ws_" + clean + "_" + randomHex(6)
+		}
 	}
-	u, err := m.registerInternal("", email, fullName, password, wsID, "owner", false)
-	if err != nil {
-		return CustomerUser{}, CustomerSession{}, "", err
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, existing := range m.users {
+		if existing.Email == normEmail {
+			return CustomerUser{}, CustomerSession{}, "", errors.New("email is already registered")
+		}
 	}
-	sess, tok := m.issueSessionLocked(u)
-	return u, sess, tok, nil
+	u := &CustomerUser{
+		ID:           newID("usr"),
+		Email:        normEmail,
+		FullName:     strings.TrimSpace(fullName),
+		PasswordHash: hash,
+		PasswordSalt: salt,
+		TOTPSecret:   totpSec,
+		MFAEnabled:   false,
+		WorkspaceID:  wsID,
+		Role:         "owner",
+		CreatedAt:    time.Now().UTC(),
+	}
+	m.users[u.ID] = u
+	m.ensureDefaultStreamsLocked(wsID)
+	m.teamMembers[wsID] = append(m.teamMembers[wsID], &TeamMember{
+		ID:          u.ID,
+		WorkspaceID: wsID,
+		Email:       u.Email,
+		FullName:    u.FullName,
+		Role:        u.Role,
+		Status:      "active",
+		UpdatedAt:   u.CreatedAt,
+	})
+	sess, tok := m.issueSessionLocked(*u)
+	return *u, sess, tok, nil
 }
 
 func (m *Manager) Login(email, password, totpCode string) (CustomerUser, CustomerSession, string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	norm := strings.ToLower(strings.TrimSpace(email))
-	var found *CustomerUser
+
+	// Phase 1: Snapshot salt/hash under RLock (never hold lock during PBKDF2!).
+	m.mu.RLock()
+	var (
+		targetID   string
+		targetSalt string
+		targetHash string
+	)
 	for _, u := range m.users {
 		if u.Email == norm {
-			found = u
+			targetID = u.ID
+			targetSalt = u.PasswordSalt
+			targetHash = u.PasswordHash
 			break
 		}
 	}
-	if found == nil {
+	m.mu.RUnlock()
+
+	if targetID == "" {
+		_ = pbkdf2SHA256(password, "dummy-customer-salt", userPBKDF2Iterations)
 		return CustomerUser{}, CustomerSession{}, "", errors.New("invalid email or password")
 	}
-	computed := pbkdf2SHA256(password, found.PasswordSalt, userPBKDF2Iterations)
-	if subtle.ConstantTimeCompare([]byte(computed), []byte(found.PasswordHash)) != 1 {
+
+	// Phase 2: Compute PBKDF2 completely lock-free.
+	computed := pbkdf2SHA256(password, targetSalt, userPBKDF2Iterations)
+	if subtle.ConstantTimeCompare([]byte(computed), []byte(targetHash)) != 1 {
+		return CustomerUser{}, CustomerSession{}, "", errors.New("invalid email or password")
+	}
+
+	// Phase 3: Re-acquire write lock for MFA check & session issuance.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	found, exists := m.users[targetID]
+	if !exists {
 		return CustomerUser{}, CustomerSession{}, "", errors.New("invalid email or password")
 	}
 	if found.MFAEnabled && !totp.VerifyTOTPCode(found.TOTPSecret, totpCode, time.Now().UTC()) {
@@ -416,16 +572,49 @@ func (m *Manager) EnableMFA(userID string) (string, string, error) {
 	if !ok {
 		return "", "", errors.New("user not found")
 	}
+	if u.TOTPSecret == "" {
+		u.TOTPSecret = totp.GenerateTOTPSecret()
+	}
 	u.MFAEnabled = true
 	uri := totp.ProvisioningURI("Send-It Console", u.Email, u.TOTPSecret)
 	return u.TOTPSecret, uri, nil
+}
+
+// BeginMFAEnrollment returns a TOTP secret and otpauth URI without activating MFA until ConfirmMFA succeeds.
+func (m *Manager) BeginMFAEnrollment(userID string) (string, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[userID]
+	if !ok {
+		return "", "", errors.New("user not found")
+	}
+	if !u.MFAEnabled {
+		u.TOTPSecret = totp.GenerateTOTPSecret()
+	}
+	uri := totp.ProvisioningURI("Send-It Console", u.Email, u.TOTPSecret)
+	return u.TOTPSecret, uri, nil
+}
+
+// ConfirmMFA verifies a 6-digit TOTP code before activating MFA so users cannot lock themselves out.
+func (m *Manager) ConfirmMFA(userID, code string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[userID]
+	if !ok {
+		return errors.New("user not found")
+	}
+	if !totp.VerifyTOTPCode(u.TOTPSecret, code, time.Now().UTC()) {
+		return errors.New("invalid 6-digit TOTP verification code")
+	}
+	u.MFAEnabled = true
+	return nil
 }
 
 func (m *Manager) issueSessionLocked(u CustomerUser) (CustomerSession, string) {
 	now := time.Now().UTC()
 	scopes := WorkspaceRoleScopes[u.Role]
 	if len(scopes) == 0 {
-		scopes = []string{"guard:check"}
+		scopes = []string{"emails:read", "guard:check"}
 	}
 	sess := &CustomerSession{
 		ID:          "csess_" + randomHex(8),
@@ -433,15 +622,18 @@ func (m *Manager) issueSessionLocked(u CustomerUser) (CustomerSession, string) {
 		Email:       u.Email,
 		WorkspaceID: u.WorkspaceID,
 		Role:        u.Role,
-		Scopes:      scopes,
+		Scopes:      append([]string(nil), scopes...),
 		ExpiresAt:   now.Add(24 * time.Hour),
 		CreatedAt:   now,
 	}
 	m.sessions[sess.ID] = sess
-	return *sess, m.signToken(sess.ID)
+	return cloneSession(sess), m.signToken(sess.ID)
 }
 
 func (m *Manager) ValidateSession(authHeader string) (CustomerSession, bool) {
+	if !strings.HasPrefix(strings.TrimSpace(authHeader), "Bearer ") {
+		return CustomerSession{}, false
+	}
 	raw := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(authHeader), "Bearer "))
 	if !strings.HasPrefix(raw, "usrsess_") {
 		return CustomerSession{}, false
@@ -461,7 +653,10 @@ func (m *Manager) ValidateSession(authHeader string) (CustomerSession, bool) {
 	if !ok || s.Revoked || time.Now().UTC().After(s.ExpiresAt) {
 		return CustomerSession{}, false
 	}
-	return *s, true
+	if _, uExists := m.users[s.UserID]; !uExists {
+		return CustomerSession{}, false
+	}
+	return cloneSession(s), true
 }
 
 func (m *Manager) RevokeSession(sessionID string) {
@@ -525,6 +720,14 @@ func (m *Manager) InviteTeamMember(workspaceID, email, fullName, role, invitedBy
 	return *tm, nil
 }
 
+func (m *Manager) revokeUserSessionsLocked(userID string) {
+	for _, s := range m.sessions {
+		if s.UserID == userID {
+			s.Revoked = true
+		}
+	}
+}
+
 func (m *Manager) UpdateTeamMemberRole(workspaceID, memberID, newRole string) (TeamMember, error) {
 	cleanRole := strings.ToLower(strings.TrimSpace(newRole))
 	if _, ok := WorkspaceRoleScopes[cleanRole]; !ok {
@@ -539,6 +742,7 @@ func (m *Manager) UpdateTeamMemberRole(workspaceID, memberID, newRole string) (T
 			if u, ok := m.users[tm.ID]; ok {
 				u.Role = cleanRole
 			}
+			m.revokeUserSessionsLocked(tm.ID)
 			return *tm, nil
 		}
 	}
@@ -555,6 +759,8 @@ func (m *Manager) RemoveTeamMember(workspaceID, memberID string) bool {
 				return false // Protect workspace owner from accidental lockout
 			}
 			m.teamMembers[workspaceID] = append(list[:i], list[i+1:]...)
+			m.revokeUserSessionsLocked(tm.ID)
+			delete(m.users, tm.ID)
 			return true
 		}
 	}
@@ -572,7 +778,7 @@ func (m *Manager) CaptureSandbox(msg SandboxMessage) SandboxMessage {
 	msg.Links = dedupeStrings(hrefPattern.FindAllString(msg.HTMLBody+"\n"+msg.TextBody, 30))
 	msg.CreatedAt = time.Now().UTC()
 
-	cp := msg
+	cp := cloneSandbox(&msg)
 	m.mu.Lock()
 	list := append([]*SandboxMessage{&cp}, m.sandbox[cp.WorkspaceID]...)
 	if len(list) > 100 {
@@ -580,7 +786,7 @@ func (m *Manager) CaptureSandbox(msg SandboxMessage) SandboxMessage {
 	}
 	m.sandbox[cp.WorkspaceID] = list
 	m.mu.Unlock()
-	return cp
+	return cloneSandbox(&cp)
 }
 
 func (m *Manager) ListSandbox(workspaceID, toFilter, query string) []SandboxMessage {
@@ -605,7 +811,7 @@ func (m *Manager) ListSandbox(workspaceID, toFilter, query string) []SandboxMess
 		if q != "" && !strings.Contains(strings.ToLower(s.Subject), q) && !strings.Contains(strings.ToLower(s.TextBody), q) {
 			continue
 		}
-		out = append(out, *s)
+		out = append(out, cloneSandbox(s))
 	}
 	return out
 }
@@ -639,7 +845,7 @@ func (m *Manager) ListTemplates(workspaceID string) []EmailTemplate {
 	out := make([]EmailTemplate, 0)
 	for _, t := range m.templates {
 		if t.WorkspaceID == workspaceID {
-			out = append(out, *t)
+			out = append(out, cloneTemplate(t))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
@@ -691,7 +897,7 @@ func (m *Manager) CreateTemplate(workspaceID, slug, name, category, defaultLocal
 		UpdatedAt: now,
 	}
 	m.templates[tpl.ID] = tpl
-	return *tpl, nil
+	return cloneTemplate(tpl), nil
 }
 
 func (m *Manager) AddTemplateVersion(workspaceID, idOrSlug, changeNote string, locales map[string]LocalizedContent, sampleVars map[string]any, publish bool, actor string) (EmailTemplate, error) {
@@ -716,7 +922,7 @@ func (m *Manager) AddTemplateVersion(workspaceID, idOrSlug, changeNote string, l
 		Locales: locales, SampleVariables: sampleVars, CreatedBy: actor, CreatedAt: now,
 	})
 	tpl.UpdatedAt = now
-	return *tpl, nil
+	return cloneTemplate(tpl), nil
 }
 
 func (m *Manager) RollbackTemplate(workspaceID, idOrSlug string, targetVersion int, actor string) (EmailTemplate, error) {
@@ -751,7 +957,7 @@ func (m *Manager) RollbackTemplate(workspaceID, idOrSlug string, targetVersion i
 	})
 	tpl.PublishedVersion = nextVer
 	tpl.UpdatedAt = now
-	return *tpl, nil
+	return cloneTemplate(tpl), nil
 }
 
 func (m *Manager) RenderTemplate(workspaceID, idOrSlug, locale string, requestedVersion int, vars map[string]any) (RenderedTemplate, error) {
@@ -881,11 +1087,11 @@ func (m *Manager) ScheduleEmail(se ScheduledEmail) (ScheduledEmail, error) {
 	se.ID = newID("sch")
 	se.Status = "scheduled"
 	se.CreatedAt = now
-	cp := se
+	cp := cloneScheduled(&se)
 	m.mu.Lock()
 	m.scheduled[cp.ID] = &cp
 	m.mu.Unlock()
-	return cp, nil
+	return cloneScheduled(&cp), nil
 }
 
 func (m *Manager) ListScheduled(workspaceID string) []ScheduledEmail {
@@ -894,7 +1100,7 @@ func (m *Manager) ListScheduled(workspaceID string) []ScheduledEmail {
 	out := make([]ScheduledEmail, 0)
 	for _, s := range m.scheduled {
 		if s.WorkspaceID == workspaceID {
-			out = append(out, *s)
+			out = append(out, cloneScheduled(s))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SendAt.Before(out[j].SendAt) })
@@ -912,7 +1118,7 @@ func (m *Manager) CancelScheduled(workspaceID, id string) (ScheduledEmail, error
 		return ScheduledEmail{}, errors.New("scheduled email is already " + s.Status)
 	}
 	s.Status = "cancelled"
-	return *s, nil
+	return cloneScheduled(s), nil
 }
 
 func (m *Manager) MarkScheduledDispatched(workspaceID, id, msgID string) (ScheduledEmail, error) {
@@ -927,7 +1133,7 @@ func (m *Manager) MarkScheduledDispatched(workspaceID, id, msgID string) (Schedu
 	}
 	s.Status = "dispatched"
 	s.MessageID = msgID
-	return *s, nil
+	return cloneScheduled(s), nil
 }
 
 func (m *Manager) RecordActivity(act MessageActivity) {
@@ -935,7 +1141,7 @@ func (m *Manager) RecordActivity(act MessageActivity) {
 		act.HTMLPreview = ""
 		act.TextPreview = ""
 	}
-	cp := act
+	cp := cloneActivity(&act)
 	m.mu.Lock()
 	m.activities[cp.MessageID] = &cp
 	m.mu.Unlock()
@@ -958,7 +1164,63 @@ func (m *Manager) GetActivity(workspaceID, messageID string) (MessageActivity, b
 	if !ok || act.WorkspaceID != workspaceID {
 		return MessageActivity{}, false
 	}
-	return *act, true
+	return cloneActivity(act), true
+}
+
+// ScrubSubjectPII redacts a data subject's email/content from sandbox, scheduled, and activity stores (UU PDP DSAR).
+func (m *Manager) ScrubSubjectPII(workspaceID, email string) int {
+	target := strings.ToLower(strings.TrimSpace(email))
+	if target == "" {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	scrubbed := 0
+	for ws, msgs := range m.sandbox {
+		if workspaceID != "" && ws != workspaceID {
+			continue
+		}
+		for _, msg := range msgs {
+			for i, to := range msg.To {
+				if strings.EqualFold(strings.TrimSpace(to), target) {
+					msg.To[i] = "[erased-dsar]"
+					msg.Subject = "[erased-dsar]"
+					msg.HTMLBody = ""
+					msg.TextBody = ""
+					scrubbed++
+				}
+			}
+		}
+	}
+	for _, s := range m.scheduled {
+		if workspaceID != "" && s.WorkspaceID != workspaceID {
+			continue
+		}
+		for i, to := range s.To {
+			if strings.EqualFold(strings.TrimSpace(to), target) {
+				s.To[i] = "[erased-dsar]"
+				s.Subject = "[erased-dsar]"
+				s.HTML = ""
+				s.Text = ""
+				scrubbed++
+			}
+		}
+	}
+	for _, act := range m.activities {
+		if workspaceID != "" && act.WorkspaceID != workspaceID {
+			continue
+		}
+		for i, to := range act.To {
+			if strings.EqualFold(strings.TrimSpace(to), target) {
+				act.To[i] = "[erased-dsar]"
+				act.Subject = "[erased-dsar]"
+				act.HTMLPreview = ""
+				act.TextPreview = ""
+				scrubbed++
+			}
+		}
+	}
+	return scrubbed
 }
 
 // --- Helpers ---
@@ -1012,21 +1274,9 @@ func randomHex(n int) string {
 }
 
 func pbkdf2SHA256(password, salt string, iter int) string {
-	prf := func(key, data []byte) []byte {
-		h := hmac.New(sha256.New, key)
-		h.Write(data)
-		return h.Sum(nil)
+	dk, err := pbkdf2.Key(sha256.New, password, []byte(salt), iter, 32)
+	if err != nil {
+		panic(err)
 	}
-	passBytes := []byte(password)
-	saltBlock := append([]byte(salt), 0, 0, 0, 1)
-	u := prf(passBytes, saltBlock)
-	out := make([]byte, len(u))
-	copy(out, u)
-	for i := 1; i < iter; i++ {
-		u = prf(passBytes, u)
-		for j := range out {
-			out[j] ^= u[j]
-		}
-	}
-	return hex.EncodeToString(out)
+	return hex.EncodeToString(dk)
 }

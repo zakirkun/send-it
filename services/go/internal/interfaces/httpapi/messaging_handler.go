@@ -295,7 +295,19 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 
 	// Domain Onboarding Sending Gate
 	if senderDom := extractSenderDomain(req.From); senderDom != "" {
-		if dom, exists := s.domains.GetByDomainName(principal.WorkspaceID, senderDom); exists {
+		dom, exists := s.domains.GetByDomainName(principal.WorkspaceID, senderDom)
+		enforceApproval := strings.EqualFold(os.Getenv("ENFORCE_DOMAIN_APPROVAL"), "true")
+		if !exists {
+			if enforceApproval {
+				return map[string]any{
+					"error": map[string]any{
+						"code":              "domain_not_approved",
+						"message":           "Sending domain '" + senderDom + "' is not registered or approved in this workspace.",
+						"onboarding_status": "unregistered",
+					},
+				}, http.StatusForbidden, nil
+			}
+		} else {
 			if dom.OnboardingStatus == domainonboarding.StatusSuspended || dom.OnboardingStatus == domainonboarding.StatusRejected {
 				return map[string]any{
 					"error": map[string]any{
@@ -305,7 +317,7 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 					},
 				}, http.StatusForbidden, nil
 			}
-			if strings.EqualFold(os.Getenv("ENFORCE_DOMAIN_APPROVAL"), "true") && dom.OnboardingStatus != domainonboarding.StatusApprovedLive {
+			if enforceApproval && dom.OnboardingStatus != domainonboarding.StatusApprovedLive {
 				return map[string]any{
 					"error": map[string]any{
 						"code":              "domain_not_approved",
@@ -314,6 +326,30 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 					},
 				}, http.StatusForbidden, nil
 			}
+		}
+	}
+
+	// Local + Admin Suppression Registry Check (ensures admin-added spam traps & DSAR erasures always block)
+	for _, rcpt := range req.To {
+		if sup, suppressed := s.messages.GetSuppression(principal.WorkspaceID, rcpt); suppressed {
+			msgID := messaging.NewMessageID()
+			now := time.Now().UTC()
+			s.messages.SaveRecord(messaging.MessageRecord{
+				ID: msgID, WorkspaceID: principal.WorkspaceID, Stream: req.Stream,
+				From: req.From, To: req.To, Subject: req.Subject, Status: "suppressed",
+				GuardVerdict: "suppressed", DeliveryBackend: "suppressed",
+				ZeroBodyRetention: req.Options.ZeroBodyRetention, CreatedAt: now,
+			}, idemKey)
+			s.webhooks.Emit(principal.WorkspaceID, "email.suppressed", map[string]any{
+				"message_id": msgID, "to": req.To, "reason": sup.Reason,
+			})
+			return map[string]any{
+				"id":         msgID,
+				"status":     "suppressed",
+				"reason":     sup.Reason,
+				"stream":     req.Stream,
+				"created_at": now.Format(time.RFC3339Nano),
+			}, http.StatusAccepted, nil
 		}
 	}
 
@@ -454,6 +490,12 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 		}, http.StatusUnprocessableEntity, nil
 
 	case "quarantine":
+		qHTML := req.HTML
+		qText := req.Text
+		if req.Options.ZeroBodyRetention {
+			qHTML = ""
+			qText = "[redacted: zero_body_retention stream]"
+		}
 		qItem := s.messages.AddQuarantine(messaging.QuarantineItem{
 			MessageID:        msgID,
 			WorkspaceID:      principal.WorkspaceID,
@@ -462,8 +504,8 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 			From:             req.From,
 			To:               req.To,
 			Subject:          req.Subject,
-			HTMLBody:         req.HTML,
-			TextBody:         req.Text,
+			HTMLBody:         qHTML,
+			TextBody:         qText,
 			Headers:          req.Headers,
 			TriggerLayer:     verdict.TriggerLayer,
 			SpamScore:        verdict.SpamScore,
@@ -639,6 +681,15 @@ func (s *Server) handleGetTrust(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUnfreezeTrust(w http.ResponseWriter, r *http.Request) {
 	principal, ok := s.authenticate(w, r, "guard:manage")
 	if !ok {
+		return
+	}
+	cur := s.messages.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
+	if cur.AdminFrozen {
+		writeError(w, http.StatusForbidden, "admin_freeze_locked", "Workspace was frozen by Trust & Safety / KYC Compliance and requires admin review to unfreeze.")
+		return
+	}
+	if sub := s.billing.GetSubscription(principal.WorkspaceID); sub.Status == "chargeback_frozen" {
+		writeError(w, http.StatusForbidden, "chargeback_frozen", "Workspace is frozen due to a billing chargeback and cannot self-unfreeze.")
 		return
 	}
 	tp := s.messages.UnfreezeWorkspace(principal.WorkspaceID, principal.TrustTier)

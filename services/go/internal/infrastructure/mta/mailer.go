@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/send-it/sendit-core/internal/infrastructure/crypto/dkim"
+	"github.com/send-it/sendit-core/internal/infrastructure/netguard"
 )
 
 // Driver names for native Linux email delivery.
@@ -34,9 +35,10 @@ type Config struct {
 	KumoSMTPAddr   string // Default 127.0.0.1:2526
 	SendmailBin    string // Default /usr/sbin/sendmail
 	DirectMXPort   string // Default "25" (overridable in tests)
-	DirectMXDialFn func(ctx context.Context, addr string) (net.Conn, error)
-	MXLookupFn     func(ctx context.Context, domain string) ([]*net.MX, error)
-	DKIMSigner     *dkim.Signer
+	DirectMXDialFn  func(ctx context.Context, addr string) (net.Conn, error)
+	MXLookupFn      func(ctx context.Context, domain string) ([]*net.MX, error)
+	DKIMSigner      *dkim.Signer
+	DKIMKeyResolver func(domain string) *dkim.Signer
 }
 
 type Message struct {
@@ -45,6 +47,7 @@ type Message struct {
 	Subject   string
 	TextBody  string
 	HTMLBody  string
+	RawMIME   []byte // Optional pre-formatted RFC 5322 message (e.g. from SMTP submission)
 	Stream    string
 	TrustTier string
 	Headers   map[string]string
@@ -130,6 +133,26 @@ func (m *Mailer) Driver() string {
 	return m.cfg.Driver
 }
 
+// SetDKIMKeyResolver attaches a dynamic per-domain 2048-bit DKIM key resolver (e.g. from domainonboarding).
+func (m *Mailer) SetDKIMKeyResolver(resolver func(domain string) *dkim.Signer) {
+	if m == nil {
+		return
+	}
+	m.cfg.DKIMKeyResolver = resolver
+}
+
+func (m *Mailer) resolveDKIMSigner(envelopeFrom string) *dkim.Signer {
+	if m.cfg.DKIMKeyResolver != nil {
+		if at := strings.LastIndex(envelopeFrom, "@"); at > 0 && at < len(envelopeFrom)-1 {
+			domain := strings.ToLower(strings.TrimSpace(envelopeFrom[at+1:]))
+			if s := m.cfg.DKIMKeyResolver(domain); s != nil {
+				return s
+			}
+		}
+	}
+	return m.cfg.DKIMSigner
+}
+
 func (m *Mailer) Send(ctx context.Context, msg Message) (DeliveryResult, error) {
 	if m == nil || m.cfg.Driver == DriverNoop {
 		return DeliveryResult{Driver: DriverNoop}, nil
@@ -151,10 +174,15 @@ func (m *Mailer) Send(ctx context.Context, msg Message) (DeliveryResult, error) 
 		return DeliveryResult{}, errors.New("at least one recipient is required")
 	}
 
-	rawMIME := buildRFC5322(msg, m.cfg.Hostname)
+	var rawMIME []byte
+	if len(msg.RawMIME) > 0 {
+		rawMIME = prepareRawMIMEForRelay(msg, m.cfg.Hostname)
+	} else {
+		rawMIME = buildRFC5322(msg, m.cfg.Hostname)
+	}
 	dkimSigned := false
-	if m.cfg.DKIMSigner != nil {
-		signed, sErr := m.cfg.DKIMSigner.Sign(rawMIME)
+	if signer := m.resolveDKIMSigner(envelopeFrom); signer != nil {
+		signed, sErr := signer.Sign(rawMIME)
 		if sErr != nil {
 			return DeliveryResult{}, fmt.Errorf("dkim sign: %w", sErr)
 		}
@@ -259,9 +287,21 @@ func (m *Mailer) resolveMXHosts(ctx context.Context, domain string) ([]string, e
 		lookup = resolver.LookupMX
 	}
 	mxs, err := lookup(ctx, domain)
-	if err != nil || len(mxs) == 0 {
-		// RFC 5321 §5.1 fallback to domain A/AAAA record when no explicit MX exists
+	if err != nil {
+		// Distinguish DNS NXDOMAIN/NoSuchHost vs explicit MX records; only fallback on empty MX when no error
+		var dnsErr *net.DNSError
+		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+			// RFC 5321 §5.1 fallback to A/AAAA when MX RRset does not exist
+			return []string{domain}, nil
+		}
+		return nil, err
+	}
+	if len(mxs) == 0 {
 		return []string{domain}, nil
+	}
+	// RFC 7505 Null MX ("MX 0 ."): domain explicitly accepts no mail — never fallback to A/AAAA or localhost!
+	if len(mxs) == 1 && (strings.TrimSpace(mxs[0].Host) == "." || strings.TrimSpace(mxs[0].Host) == "") {
+		return nil, fmt.Errorf("domain %s publishes RFC 7505 Null MX (accepts no mail)", domain)
 	}
 	sort.Slice(mxs, func(i, j int) bool { return mxs[i].Pref < mxs[j].Pref })
 	hosts := make([]string, 0, len(mxs))
@@ -272,7 +312,7 @@ func (m *Mailer) resolveMXHosts(ctx context.Context, domain string) ([]string, e
 		}
 	}
 	if len(hosts) == 0 {
-		return []string{domain}, nil
+		return nil, fmt.Errorf("domain %s has no valid MX hosts", domain)
 	}
 	return hosts, nil
 }
@@ -280,7 +320,7 @@ func (m *Mailer) resolveMXHosts(ctx context.Context, domain string) ([]string, e
 func (m *Mailer) dialAndSendMX(ctx context.Context, addr, serverName, envelopeFrom string, rcpts []string, rawMIME []byte) error {
 	dialFn := m.cfg.DirectMXDialFn
 	if dialFn == nil {
-		d := &net.Dialer{Timeout: 10 * time.Second}
+		d := netguard.NewSafeDialer(10 * time.Second)
 		dialFn = func(ctx context.Context, addr string) (net.Conn, error) {
 			return d.DialContext(ctx, "tcp", addr)
 		}
@@ -416,11 +456,18 @@ func buildRFC5322(msg Message, hostname string) []byte {
 		b.WriteString("X-SendIt-Trust-Tier: " + sanitizeHeader(msg.TrustTier) + "\r\n")
 	}
 	for k, v := range msg.Headers {
-		lower := strings.ToLower(k)
-		if lower == "dkim-signature" || lower == "from" || lower == "to" || lower == "subject" {
+		cleanName := sanitizeHeaderName(k)
+		if cleanName == "" {
 			continue
 		}
-		b.WriteString(sanitizeHeader(k) + ": " + sanitizeHeader(v) + "\r\n")
+		lower := strings.ToLower(cleanName)
+		if lower == "dkim-signature" || lower == "from" || lower == "to" || lower == "subject" ||
+			lower == "date" || lower == "message-id" || lower == "mime-version" ||
+			lower == "content-type" || lower == "content-transfer-encoding" ||
+			strings.HasPrefix(lower, "x-sendit-") {
+			continue
+		}
+		b.WriteString(cleanName + ": " + sanitizeHeader(v) + "\r\n")
 	}
 	b.WriteString("MIME-Version: 1.0\r\n")
 
@@ -446,6 +493,48 @@ func buildRFC5322(msg Message, hostname string) []byte {
 		b.WriteString(msg.TextBody + "\r\n")
 	}
 	return []byte(b.String())
+}
+
+// prepareRawMIMEForRelay preserves submitted RFC 5322 MIME (including HTML, multipart, attachments)
+// while normalizing CRLF and prepending trusted routing headers cleanly without duplicating system headers.
+func prepareRawMIMEForRelay(msg Message, hostname string) []byte {
+	normalized := strings.ReplaceAll(string(msg.RawMIME), "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	normalized = strings.ReplaceAll(normalized, "\n", "\r\n")
+
+	var prefix strings.Builder
+	if msg.Stream != "" {
+		prefix.WriteString("X-SendIt-Stream: " + sanitizeHeader(msg.Stream) + "\r\n")
+	}
+	if msg.TrustTier != "" {
+		prefix.WriteString("X-SendIt-Trust-Tier: " + sanitizeHeader(msg.TrustTier) + "\r\n")
+	}
+	// Ensure From header exists for RFC 6376 DKIM signing
+	lower := strings.ToLower(normalized)
+	if !strings.HasPrefix(lower, "from:") && !strings.Contains(lower, "\r\nfrom:") {
+		prefix.WriteString("From: " + sanitizeHeader(msg.From) + "\r\n")
+	}
+	if !strings.HasPrefix(lower, "message-id:") && !strings.Contains(lower, "\r\nmessage-id:") {
+		idBytes := make([]byte, 12)
+		_, _ = rand.Read(idBytes)
+		prefix.WriteString(fmt.Sprintf("Message-ID: <%s@%s>\r\n", hex.EncodeToString(idBytes), hostname))
+	}
+	return []byte(prefix.String() + normalized)
+}
+
+func sanitizeHeaderName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || len(trimmed) > 76 {
+		return ""
+	}
+	// RFC 5322 §3.6.8 ftext: printable US-ASCII 33..126 except ':' (58)
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c < 33 || c > 126 || c == ':' {
+			return ""
+		}
+	}
+	return trimmed
 }
 
 func sanitizeHeader(v string) string {

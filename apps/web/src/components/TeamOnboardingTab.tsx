@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { IS_DEV_AUTH_ENABLED } from "@/lib/api";
 import {
   CustomerUserProfile,
   fetchOnboarding,
@@ -10,6 +11,7 @@ import {
   removeTeamMember,
   TeamMemberItem,
   updateTeamMemberRole,
+  userConfirmMFA,
   userEnableMFA,
   userLogin,
   userRegister,
@@ -29,11 +31,13 @@ export function TeamOnboardingTab({
 
   // Login / Register state
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("dev@acme.co.id");
-  const [password, setPassword] = useState("SendItUser#2026");
-  const [fullName, setFullName] = useState("Rina Founder");
-  const [wsName, setWsName] = useState("Startup Nusantara");
-  const [mfaSecret, setMfaSecret] = useState<string | null>(null);
+  const [email, setEmail] = useState(IS_DEV_AUTH_ENABLED ? "dev@acme.co.id" : "");
+  const [password, setPassword] = useState(IS_DEV_AUTH_ENABLED ? "SendItUser#2026" : "");
+  const [loginTotp, setLoginTotp] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [wsName, setWsName] = useState("");
+  const [mfaSetup, setMfaSetup] = useState<{ secret: string; uri: string } | null>(null);
+  const [confirmTotp, setConfirmTotp] = useState("");
 
   // Invite Teammate state
   const [invEmail, setInvEmail] = useState("eng@acme.co.id");
@@ -44,6 +48,7 @@ export function TeamOnboardingTab({
   const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    if (!apiKey.trim()) return;
     setErr(null);
     try {
       const [onbRes, teamRes] = await Promise.all([
@@ -68,9 +73,14 @@ export function TeamOnboardingTab({
     setNotice(null);
     try {
       if (authMode === "login") {
-        const res = await userLogin({ email, password });
+        const res = await userLogin({
+          email: email.trim(),
+          password,
+          ...(loginTotp.trim() ? { totp_code: loginTotp.trim() } : {}),
+        });
         setCurrentUser(res.user);
         setOnboarding(res.onboarding);
+        setLoginTotp("");
         onSessionTokenChange(res.token, res.user);
         setNotice(`Signed in as ${res.user.full_name} (${res.user.role} @ ${res.user.workspace_id}). Console now authenticated with signed session!`);
       } else {
@@ -138,7 +148,7 @@ export function TeamOnboardingTab({
             </div>
           </div>
 
-          {authMode === "login" && (
+          {IS_DEV_AUTH_ENABLED && authMode === "login" && (
             <div className="mb-3 flex flex-wrap gap-1.5 font-mono text-[10px]">
               {[
                 { label: "Owner (dev@acme.co.id)", e: "dev@acme.co.id" },
@@ -169,30 +179,83 @@ export function TeamOnboardingTab({
             )}
             <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" className="w-full rounded border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-zinc-100" />
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password (min 8 chars)" className="w-full rounded border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-zinc-100" />
+            {authMode === "login" && (
+              <input
+                value={loginTotp}
+                onChange={(e) => setLoginTotp(e.target.value)}
+                placeholder="6-digit TOTP Code (required if MFA enabled)"
+                maxLength={6}
+                inputMode="numeric"
+                className="w-full rounded border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono tracking-widest text-zinc-100"
+              />
+            )}
             <button type="submit" className="w-full rounded-lg bg-emerald-500 py-2 font-semibold text-zinc-950 hover:bg-emerald-400">
               {authMode === "login" ? "Sign In & Switch Console Session" : "Create New Workspace & Sign In"}
             </button>
           </form>
 
           {currentUser && (
-            <div className="mt-4 rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px]">
-              <div className="text-emerald-300">Active Session: {currentUser.email} ({currentUser.role})</div>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const res = await userEnableMFA(apiKey);
-                    setMfaSecret(res.totp_secret);
-                    setNotice("Enabled RFC 6238 TOTP MFA on your customer account.");
-                  } catch (ex) {
-                    setErr(ex instanceof Error ? ex.message : "Could not enable MFA");
-                  }
-                }}
-                className="mt-2 rounded border border-sky-500/40 px-2.5 py-1 text-sky-300"
-              >
-                Enable TOTP MFA
-              </button>
-              {mfaSecret && <div className="mt-2 text-amber-300">TOTP Secret: {mfaSecret}</div>}
+            <div className="mt-4 space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-emerald-300">
+                  Active Session: {currentUser.email} ({currentUser.role})
+                </span>
+                <span className={currentUser.mfa_enabled ? "text-emerald-400" : "text-amber-300"}>
+                  MFA: {currentUser.mfa_enabled ? "ACTIVE" : "OFF"}
+                </span>
+              </div>
+              {!currentUser.mfa_enabled && !mfaSetup && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setErr(null);
+                    try {
+                      const res = await userEnableMFA(apiKey);
+                      setMfaSetup({ secret: res.totp_secret, uri: res.otpauth_uri });
+                      setNotice("Add the secret or otpauth URI to your authenticator app, then enter a 6-digit code below to activate MFA.");
+                    } catch (ex) {
+                      setErr(ex instanceof Error ? ex.message : "Could not initialize MFA");
+                    }
+                  }}
+                  className="rounded border border-sky-500/40 px-2.5 py-1 text-sky-300"
+                >
+                  Begin TOTP MFA Enrollment
+                </button>
+              )}
+              {mfaSetup && (
+                <div className="space-y-2 rounded border border-amber-500/30 bg-amber-500/5 p-2.5">
+                  <div className="text-amber-300">TOTP Secret: {mfaSetup.secret}</div>
+                  <div className="break-all text-[10px] text-zinc-400">URI: {mfaSetup.uri}</div>
+                  <div className="flex gap-2">
+                    <input
+                      value={confirmTotp}
+                      onChange={(e) => setConfirmTotp(e.target.value)}
+                      placeholder="Enter 6-digit code"
+                      maxLength={6}
+                      inputMode="numeric"
+                      className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 font-mono tracking-widest text-zinc-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setErr(null);
+                        try {
+                          await userConfirmMFA(apiKey, confirmTotp.trim());
+                          setCurrentUser({ ...currentUser, mfa_enabled: true });
+                          setMfaSetup(null);
+                          setConfirmTotp("");
+                          setNotice("RFC 6238 TOTP MFA verified and activated on your account.");
+                        } catch (ex) {
+                          setErr(ex instanceof Error ? ex.message : "TOTP confirmation failed");
+                        }
+                      }}
+                      className="rounded bg-emerald-500 px-3 py-1 font-semibold text-zinc-950"
+                    >
+                      Verify &amp; Activate
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>

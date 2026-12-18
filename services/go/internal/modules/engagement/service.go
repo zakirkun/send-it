@@ -12,11 +12,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/send-it/sendit-core/internal/infrastructure/config"
+	"github.com/send-it/sendit-core/internal/infrastructure/netguard"
 )
 
 // --- 1. Hosted Branded Preference Center ---
@@ -164,21 +168,85 @@ type Manager struct {
 	httpClient  *http.Client
 }
 
+func clonePrefConfig(c *PreferenceCenterConfig) PreferenceCenterConfig {
+	if c == nil {
+		return PreferenceCenterConfig{}
+	}
+	cp := *c
+	if c.Topics != nil {
+		cp.Topics = append([]PreferenceTopic(nil), c.Topics...)
+	}
+	return cp
+}
+
+func cloneSubPref(p *SubscriberPreference) SubscriberPreference {
+	if p == nil {
+		return SubscriberPreference{}
+	}
+	cp := *p
+	if p.SubscribedTopics != nil {
+		cp.SubscribedTopics = make(map[string]bool, len(p.SubscribedTopics))
+		for k, v := range p.SubscribedTopics {
+			cp.SubscribedTopics[k] = v
+		}
+	}
+	if p.History != nil {
+		cp.History = append([]PreferenceAuditEvent(nil), p.History...)
+	}
+	if p.PausedUntil != nil {
+		t := *p.PausedUntil
+		cp.PausedUntil = &t
+	}
+	return cp
+}
+
+func cloneContactEng(c *ContactEngagement) ContactEngagement {
+	if c == nil {
+		return ContactEngagement{}
+	}
+	cp := *c
+	if c.Timeline != nil {
+		cp.Timeline = append([]ContactEvent(nil), c.Timeline...)
+	}
+	if c.LastSentAt != nil {
+		t := *c.LastSentAt
+		cp.LastSentAt = &t
+	}
+	if c.LastOpenedAt != nil {
+		t := *c.LastOpenedAt
+		cp.LastOpenedAt = &t
+	}
+	if c.LastClickedAt != nil {
+		t := *c.LastClickedAt
+		cp.LastClickedAt = &t
+	}
+	return cp
+}
+
 func NewManager(tokenSecret string) *Manager {
-	if strings.TrimSpace(tokenSecret) == "" {
-		tokenSecret = "sendit-pref-center-hmac-dev-secret"
+	trimmed := strings.TrimSpace(tokenSecret)
+	if trimmed == "" {
+		if config.IsDevMode() {
+			trimmed = "sendit-pref-center-hmac-dev-secret"
+		} else {
+			b := make([]byte, 32)
+			_, _ = rand.Read(b)
+			trimmed = hex.EncodeToString(b)
+		}
 	}
 	m := &Manager{
-		tokenSecret: []byte(tokenSecret),
+		tokenSecret: []byte(trimmed),
 		prefConfigs: make(map[string]*PreferenceCenterConfig),
 		prefs:       make(map[string]*SubscriberPreference),
 		contacts:    make(map[string]*ContactEngagement),
 		sunsets:     make(map[string]*SunsetPolicy),
 		alertRules:  make(map[string]*AlertRule),
 		deliveries:  make(map[string][]AlertDelivery),
-		httpClient:  &http.Client{Timeout: 5 * time.Second},
+		httpClient:  netguard.NewSafeHTTPClient(5 * time.Second),
 	}
-	m.seedDefaults()
+	if config.DevSeedsEnabled() {
+		m.seedDefaults()
+	}
 	return m
 }
 
@@ -283,7 +351,7 @@ func (m *Manager) ensureSunsetPolicyLocked(wsID string) *SunsetPolicy {
 func (m *Manager) GetPreferenceConfig(workspaceID string) PreferenceCenterConfig {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return *m.ensurePrefConfigLocked(workspaceID)
+	return clonePrefConfig(m.ensurePrefConfigLocked(workspaceID))
 }
 
 func (m *Manager) UpdatePreferenceConfig(cfg PreferenceCenterConfig) (PreferenceCenterConfig, error) {
@@ -293,17 +361,17 @@ func (m *Manager) UpdatePreferenceConfig(cfg PreferenceCenterConfig) (Preference
 	if cfg.AccentColor == "" {
 		cfg.AccentColor = "#10b981"
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if len(cfg.Topics) == 0 {
-		m.mu.Lock()
-		cfg.Topics = m.ensurePrefConfigLocked(cfg.WorkspaceID).Topics
-		m.mu.Unlock()
+		cfg.Topics = append([]PreferenceTopic(nil), m.ensurePrefConfigLocked(cfg.WorkspaceID).Topics...)
+	} else {
+		cfg.Topics = append([]PreferenceTopic(nil), cfg.Topics...)
 	}
 	cfg.UpdatedAt = time.Now().UTC()
 	cp := cfg
-	m.mu.Lock()
 	m.prefConfigs[cp.WorkspaceID] = &cp
-	m.mu.Unlock()
-	return cp, nil
+	return clonePrefConfig(&cp), nil
 }
 
 // GeneratePreferenceToken signs (workspaceID|email) with HMAC-SHA256 for zero-login subscriber access.
@@ -363,7 +431,7 @@ func (m *Manager) GetSubscriberPreference(workspaceID, email string) (Preference
 		}
 		m.prefs[key] = pref
 	}
-	return *cfg, *pref
+	return clonePrefConfig(cfg), cloneSubPref(pref)
 }
 
 func (m *Manager) SaveSubscriberPreference(workspaceID, email string, topics map[string]bool, frequency string, globalUnsub bool) SubscriberPreference {
@@ -392,7 +460,11 @@ func (m *Manager) SaveSubscriberPreference(workspaceID, email string, topics map
 	} else {
 		pref.GlobalUnsubscribed = false
 		if topics != nil {
-			pref.SubscribedTopics = topics
+			copied := make(map[string]bool, len(topics))
+			for k, v := range topics {
+				copied[k] = v
+			}
+			pref.SubscribedTopics = copied
 		}
 		switch strings.ToLower(strings.TrimSpace(frequency)) {
 		case "weekly_digest":
@@ -409,7 +481,7 @@ func (m *Manager) SaveSubscriberPreference(workspaceID, email string, topics map
 		pref.History = append([]PreferenceAuditEvent{{Action: "updated_topics", Detail: "Frequency=" + pref.Frequency, RecordedAt: now}}, pref.History...)
 	}
 	pref.UpdatedAt = now
-	return *pref
+	return cloneSubPref(pref)
 }
 
 // --- 2. Contact 360°, Engagement Scoring & Auto-Sunset ---
@@ -502,7 +574,7 @@ func (m *Manager) RecordEngagementEvent(workspaceID, email, fullName, eventType,
 		c.Timeline = c.Timeline[:30]
 	}
 	c.UpdatedAt = now
-	return *c, nil
+	return cloneContactEng(c), nil
 }
 
 func (m *Manager) ListContactsEngagement(workspaceID, tierFilter string) []ContactEngagement {
@@ -517,10 +589,34 @@ func (m *Manager) ListContactsEngagement(workspaceID, tierFilter string) []Conta
 		if tf != "" && tf != "all" && strings.ToLower(c.Tier) != tf {
 			continue
 		}
-		out = append(out, *c)
+		out = append(out, cloneContactEng(c))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Score > out[j].Score })
 	return out
+}
+
+// ScrubSubjectPII removes a data subject's engagement profile and preference records (UU PDP DSAR erasure).
+func (m *Manager) ScrubSubjectPII(workspaceID, email string) int {
+	norm := strings.ToLower(strings.TrimSpace(email))
+	if norm == "" {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	scrubbed := 0
+	for k, c := range m.contacts {
+		if (workspaceID == "" || c.WorkspaceID == workspaceID) && c.Email == norm {
+			delete(m.contacts, k)
+			scrubbed++
+		}
+	}
+	for k, p := range m.prefs {
+		if (workspaceID == "" || p.WorkspaceID == workspaceID) && p.Email == norm {
+			delete(m.prefs, k)
+			scrubbed++
+		}
+	}
+	return scrubbed
 }
 
 func (m *Manager) GetSunsetPolicy(workspaceID string) SunsetPolicy {
@@ -660,29 +756,35 @@ func (m *Manager) DispatchTestAlert(ctx context.Context, workspaceID, ruleID str
 		CreatedAt:   now,
 	}
 
-	// If destination is an HTTP/HTTPS webhook (e.g., Slack/Discord/Webhook URL), dispatch real JSON payload!
+	// If destination is an HTTP/HTTPS webhook (e.g., Slack/Discord/Webhook URL), validate SSRF & dispatch!
 	if strings.HasPrefix(rule.Destination, "http://") || strings.HasPrefix(rule.Destination, "https://") {
-		body, _ := json.Marshal(map[string]any{
-			"text":         summary,
-			"workspace_id": workspaceID,
-			"rule_id":      rule.ID,
-			"trigger_type": rule.TriggerType,
-			"threshold":    rule.ThresholdPct,
-		})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, rule.Destination, bytes.NewReader(body))
-		if err == nil {
-			req.Header.Set("Content-Type", "application/json")
-			resp, postErr := m.httpClient.Do(req)
-			if postErr == nil {
-				_ = resp.Body.Close()
-				del.HTTPStatus = resp.StatusCode
-				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-					del.Status = "sent"
+		if _, urlErr := netguard.ValidateOutboundURL(rule.Destination); urlErr != nil {
+			del.Status = "failed"
+			del.Summary = summary + " (blocked unsafe destination URL: " + urlErr.Error() + ")"
+		} else {
+			body, _ := json.Marshal(map[string]any{
+				"text":         summary,
+				"workspace_id": workspaceID,
+				"rule_id":      rule.ID,
+				"trigger_type": rule.TriggerType,
+				"threshold":    rule.ThresholdPct,
+			})
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, rule.Destination, bytes.NewReader(body))
+			if err == nil {
+				req.Header.Set("Content-Type", "application/json")
+				resp, postErr := m.httpClient.Do(req)
+				if postErr == nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
+					_ = resp.Body.Close()
+					del.HTTPStatus = resp.StatusCode
+					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+						del.Status = "sent"
+					} else {
+						del.Status = "failed"
+					}
 				} else {
 					del.Status = "failed"
 				}
-			} else {
-				del.Status = "failed"
 			}
 		}
 	}

@@ -75,7 +75,7 @@ func (s *Server) handleAdminListKYC(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminSubmitKYC(w http.ResponseWriter, r *http.Request) {
-	admin, _, ok := s.authenticateAdmin(w, r, "admin:kyc:read", false)
+	admin, _, ok := s.authenticateAdmin(w, r, "admin:kyc:decide", false)
 	if !ok {
 		return
 	}
@@ -280,7 +280,7 @@ func (s *Server) handleAdminUpdateBreach(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleAdminCreateDSAR(w http.ResponseWriter, r *http.Request) {
-	admin, _, ok := s.authenticateAdmin(w, r, "admin:privacy:read", false)
+	admin, _, ok := s.authenticateAdmin(w, r, "admin:privacy:manage", false)
 	if !ok {
 		return
 	}
@@ -317,7 +317,12 @@ func (s *Server) handleAdminFulfillDSAR(w http.ResponseWriter, r *http.Request) 
 	}
 	if res.RequestType == "erasure" {
 		_ = s.audiences.EraseDSARByEmail(res.WorkspaceID, res.SubjectEmail, r.RemoteAddr)
-		s.messages.RemoveSuppression(res.WorkspaceID, res.SubjectEmail)
+		_ = s.messages.ScrubSubjectPII(res.WorkspaceID, res.SubjectEmail)
+		_ = s.customerPortal.ScrubSubjectPII(res.WorkspaceID, res.SubjectEmail)
+		_ = s.engagement.ScrubSubjectPII(res.WorkspaceID, res.SubjectEmail)
+		// Permanently suppress the erased subject so future sends are blocked (never RemoveSuppression!).
+		s.messages.AddSuppression(res.WorkspaceID, res.SubjectEmail, "dsar_erasure", "")
+		_ = s.guard.AddSuppression(r.Context(), res.WorkspaceID, res.SubjectEmail, "dsar_erasure")
 	}
 	s.enterprise.AppendAudit(platformAdminAuditScope, admin.Email, "admin.dsar.fulfilled", res.ID,
 		"Cert="+res.CertificateID+" Proof="+res.ErasureProofSHA256[:16])

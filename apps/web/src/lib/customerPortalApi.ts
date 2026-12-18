@@ -68,11 +68,18 @@ export const userLogin = (payload: { email: string; password: string; totp_code?
   );
 
 export const userEnableMFA = (token: string) =>
-  dxReq<{ mfa_enabled: boolean; totp_secret: string; otpauth_uri: string }>(
-    "/v1/user/auth/mfa/enable",
-    token,
-    { method: "POST" }
-  );
+  dxReq<{
+    mfa_enabled: boolean;
+    pending_confirmation?: boolean;
+    totp_secret: string;
+    otpauth_uri: string;
+  }>("/v1/user/auth/mfa/enable", token, { method: "POST" });
+
+export const userConfirmMFA = (token: string, totp_code: string) =>
+  dxReq<{ mfa_enabled: boolean }>("/v1/user/auth/mfa/confirm", token, {
+    method: "POST",
+    body: JSON.stringify({ totp_code }),
+  });
 
 export const fetchOnboarding = (token: string) =>
   dxReq<OnboardingChecklist>("/v1/user/onboarding", token);

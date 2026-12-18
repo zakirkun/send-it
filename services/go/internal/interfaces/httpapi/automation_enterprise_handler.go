@@ -221,7 +221,7 @@ func (s *Server) handleRegisterBYOIP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGenerateEFaktur(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticate(w, r, "")
+	principal, ok := s.authenticate(w, r, "billing:manage")
 	if !ok {
 		return
 	}
@@ -277,15 +277,22 @@ func (s *Server) handleAdjudicateQuarantine(w http.ResponseWriter, r *http.Reque
 			"ai_phish_score":     found.AIPhishScore,
 			"ai_threat_category": found.AIThreatCategory,
 		})
-		httpClient := &http.Client{Timeout: 8 * time.Second}
-		if resp, err := httpClient.Post(s.aiAdjudicatorURL+"/internal/v1/adjudicate", "application/json", bytes.NewReader(payload)); err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var out map[string]any
-				if json.NewDecoder(resp.Body).Decode(&out) == nil {
-					s.enterprise.AppendAudit(principal.WorkspaceID, principal.KeyPrefix, "quarantine.adjudicated", found.ID, "Provider=python_ai_adjudicator")
-					writeJSON(w, http.StatusOK, out)
-					return
+		httpClient := &http.Client{Timeout: 10 * time.Second}
+		adjReq, reqErr := http.NewRequestWithContext(r.Context(), http.MethodPost, s.aiAdjudicatorURL+"/internal/v1/adjudicate", bytes.NewReader(payload))
+		if reqErr == nil {
+			adjReq.Header.Set("Content-Type", "application/json")
+			if s.internalAdjudicatorToken != "" {
+				adjReq.Header.Set("X-Internal-Token", s.internalAdjudicatorToken)
+			}
+			if resp, err := httpClient.Do(adjReq); err == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					var out map[string]any
+					if json.NewDecoder(resp.Body).Decode(&out) == nil {
+						s.enterprise.AppendAudit(principal.WorkspaceID, principal.KeyPrefix, "quarantine.adjudicated", found.ID, "Provider=python_ai_adjudicator")
+						writeJSON(w, http.StatusOK, out)
+						return
+					}
 				}
 			}
 		}

@@ -58,7 +58,8 @@ pub struct VerdictSignals {
     pub effective_mode: GuardMode,
     pub trust_tier: TrustTier,
     pub stream_type: StreamType,
-    pub all_suppressed: bool,
+    pub empty_recipients: bool,
+    pub any_suppressed: bool,
     pub any_invalid_syntax: bool,
     pub any_disposable: bool,
     pub malware_detected: bool,
@@ -73,7 +74,11 @@ pub fn evaluate_verdict_matrix(signals: &VerdictSignals) -> (Verdict, Option<Str
     let ai_block = ai_block_threshold(signals.effective_mode);
     let ai_quar = ai_quarantine_threshold(signals.effective_mode);
 
-    if signals.all_suppressed {
+    if signals.empty_recipients {
+        return (Verdict::Block, Some("L2_hygiene".to_string()));
+    }
+
+    if signals.any_suppressed {
         return (Verdict::Suppressed, Some("L2_hygiene".to_string()));
     }
 
@@ -114,10 +119,11 @@ pub fn evaluate_verdict_matrix(signals: &VerdictSignals) -> (Verdict, Option<Str
 
     if signals.effective_mode != GuardMode::MonitorOnly
         && (signals.phish_score >= ai_quar || signals.spam_score >= spam_quar)
-        && matches!(
-            signals.trust_tier,
-            TrustTier::T0 | TrustTier::T1 | TrustTier::T2
-        )
+        && (signals.effective_mode == GuardMode::Strict
+            || matches!(
+                signals.trust_tier,
+                TrustTier::T0 | TrustTier::T1 | TrustTier::T2
+            ))
     {
         let layer = if signals.phish_score >= ai_quar {
             "L4_ai_phish"
