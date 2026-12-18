@@ -121,7 +121,7 @@ sendit version   # Print installed release version
 
 | Workflow | Trigger | What It Builds & Verifies |
 | :--- | :--- | :--- |
-| **[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)** | Push / PR to `main` | Go race tests, **6-target Go cross-compile matrix** (`linux`/`darwin`/`windows` × `amd64`/`arm64`), **polyglot `install.sh` verification on Ubuntu, macOS 14, and Windows (PowerShell 5.1, pwsh 7, Git Bash)**, Rust Guard `test` + `clippy`, Python AI Adjudicator tests, Go & TS SDKs, and Next.js standalone build. |
+| **[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)** | Push / PR to `main` | Go race tests, **6-target Go cross-compile matrix** (`linux`/`darwin`/`windows` × `amd64`/`arm64`), **polyglot `install.sh` verification on Ubuntu, macOS, and Windows (PowerShell 5.1, pwsh 7, Git Bash)**, Rust Guard `test` + `clippy`, Python AI Adjudicator tests, Go & TS SDKs, and Next.js standalone build. |
 | **[`.github/workflows/release.yml`](./.github/workflows/release.yml)** | Git tag `v*.*.*` or manual `workflow_dispatch` | Native Go + Rust + Python + Infra release bundles for **`linux-amd64`**, **`linux-arm64`**, **`darwin-arm64`**, **`darwin-amd64`**, **`windows-amd64`**, and **`windows-arm64`**; standalone Next.js web bundles (`.tar.gz` & `.zip`); `SHA256SUMS.txt` + `release-manifest.json` + GitHub Release; and **multi-arch (`linux/amd64,linux/arm64`) GHCR container images** (`ingest-api`, `smtp-ingress`, `guard-engine`, `ai-adjudicator`, `web`). |
 
 To publish a cross-platform release:
