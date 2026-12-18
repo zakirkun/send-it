@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { sendAdvancedEmail } from "@/lib/customerPortalApi";
+import { buildSafePreviewSrcDoc } from "@/lib/httpClient";
+import { useI18n } from "@/lib/i18n";
 import {
   CompiledEmailDesign,
   compileVisualBlocks,
@@ -20,6 +22,7 @@ const INITIAL_BLOCKS: EmailBlock[] = [
 ];
 
 export function VisualBuilderStoTab({ apiKey }: { apiKey: string }) {
+  const { t } = useI18n();
   const [brandName, setBrandName] = useState("Acme Nusantara");
   const [accentColor, setAccentColor] = useState("#10b981");
   const [locale, setLocale] = useState("id");
@@ -52,7 +55,10 @@ export function VisualBuilderStoTab({ apiKey }: { apiKey: string }) {
   }, [apiKey]);
 
   useEffect(() => {
-    void recompile(blocks, brandName, accentColor, locale);
+    const timer = setTimeout(() => {
+      void recompile(blocks, brandName, accentColor, locale);
+    }, 300);
+    return () => clearTimeout(timer);
   }, [blocks, brandName, accentColor, locale, recompile]);
 
   function addBlock(type: EmailBlock["type"]) {
@@ -194,6 +200,28 @@ export function VisualBuilderStoTab({ apiKey }: { apiKey: string }) {
                     <input value={blk.button_url ?? ""} onChange={(e) => updateBlock(i, { button_url: e.target.value })} placeholder="https://..." className="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 font-mono text-zinc-200" />
                   </div>
                 )}
+                {blk.type === "invoice_summary" && (
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                    <input
+                      value={blk.meta?.invoice_no ?? ""}
+                      onChange={(e) => updateBlock(i, { meta: { ...(blk.meta ?? {}), invoice_no: e.target.value } })}
+                      placeholder="Invoice No"
+                      className="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 font-mono text-zinc-100"
+                    />
+                    <input
+                      value={blk.meta?.amount ?? ""}
+                      onChange={(e) => updateBlock(i, { meta: { ...(blk.meta ?? {}), amount: e.target.value } })}
+                      placeholder="Rp 831.390"
+                      className="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 font-mono text-zinc-100"
+                    />
+                    <input
+                      value={blk.meta?.tax_note ?? ""}
+                      onChange={(e) => updateBlock(i, { meta: { ...(blk.meta ?? {}), tax_note: e.target.value } })}
+                      placeholder="PPN 11% Efektif"
+                      className="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-200"
+                    />
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -210,12 +238,12 @@ export function VisualBuilderStoTab({ apiKey }: { apiKey: string }) {
               <button type="button" onClick={() => setViewport("mobile")} className={`rounded border px-2 py-0.5 ${viewport === "mobile" ? "border-emerald-500 text-emerald-300" : "border-zinc-800 text-zinc-400"}`}>Mobile</button>
             </div>
           </div>
-          <div className="flex justify-center rounded-xl border border-zinc-800 bg-zinc-950 p-3">
+          <div className="flex justify-center overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-950 p-3">
             <iframe
               title="Visual Builder Live Preview"
               sandbox=""
-              srcDoc={compiled?.html ?? ""}
-              className={`h-[460px] rounded bg-white transition-all ${viewport === "mobile" ? "w-[360px]" : "w-full"}`}
+              srcDoc={buildSafePreviewSrcDoc(compiled?.html ?? "", compiled?.text ?? "")}
+              className={`h-[460px] max-w-full rounded bg-white transition-all ${viewport === "mobile" ? "w-[360px]" : "w-full"}`}
             />
           </div>
         </div>
@@ -264,8 +292,42 @@ export function VisualBuilderStoTab({ apiKey }: { apiKey: string }) {
 
         {stoPlan && (
           <div className="space-y-2 font-mono text-[11px]">
-            <div className="text-emerald-300">
-              Expected Open-Rate Lift: +{stoPlan.expected_open_lift_pct}% across {stoPlan.window_hours}h staggered window ({stoPlan.timezone})
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-emerald-300">
+                Expected Open-Rate Lift: +{stoPlan.expected_open_lift_pct}% across {stoPlan.window_hours}h staggered window ({stoPlan.timezone})
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  setErr(null);
+                  try {
+                    let scheduled = 0;
+                    for (const slot of stoPlan.slots) {
+                      await sendAdvancedEmail(apiKey, {
+                        stream: "mkt-default",
+                        from: `${brandName} <no-reply@acme.co.id>`,
+                        to: [slot.email],
+                        subject: tplSubject,
+                        html: compiled?.html || "<p>Scheduled via STO</p>",
+                        text: compiled?.text || "Scheduled via STO",
+                        send_at: slot.scheduled_at_utc,
+                      });
+                      scheduled++;
+                    }
+                    setNotice(
+                      t(
+                        `Queued ${scheduled} STO-optimized scheduled emails.`,
+                        `Menjadwalkan ${scheduled} email teroptimasi STO.`
+                      )
+                    );
+                  } catch (ex) {
+                    setErr(ex instanceof Error ? ex.message : "Failed to schedule STO slots");
+                  }
+                }}
+                className="rounded-md bg-emerald-500 px-3 py-1 font-sans text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+              >
+                {t("Schedule All STO Slots", "Jadwalkan Semua Slot STO")}
+              </button>
             </div>
             {stoPlan.slots.map((s) => (
               <div key={s.email} className="flex flex-wrap items-center justify-between gap-2 rounded bg-zinc-950 px-3 py-2">

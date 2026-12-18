@@ -9,6 +9,7 @@ import {
   fetchAdminBillingOverview,
   StepUpMFARequiredError,
 } from "@/lib/adminApi";
+import { formatCurrencyMinor } from "@/lib/httpClient";
 
 function formatIDR(amount: number) {
   return `Rp ${amount.toLocaleString("id-ID")}`;
@@ -34,7 +35,7 @@ export function BillingOpsPanel({
   const [rows, setRows] = useState<AdminBillingRow[]>([]);
 
   // Plan Override Form
-  const [ovWs, setOvWs] = useState("ws_demo_01");
+  const [ovWs, setOvWs] = useState("ws_dev_default");
   const [ovPlan, setOvPlan] = useState("growth");
   const [ovCurr, setOvCurr] = useState("IDR");
   const [ovGw, setOvGw] = useState("midtrans");
@@ -42,7 +43,7 @@ export function BillingOpsPanel({
   const [ovReason, setOvReason] = useState("Enterprise contract upgrade");
 
   // Indonesia Coretax e-Faktur Generator (PMK 131/2024)
-  const [efWs, setEfWs] = useState("ws_demo_01");
+  const [efWs, setEfWs] = useState("ws_dev_default");
   const [efInv, setEfInv] = useState("INV-2026-0001");
   const [efNPWP, setEfNPWP] = useState("0123456789012345");
   const [efName, setEfName] = useState("PT Nusantara Digital Indonesia");
@@ -189,8 +190,8 @@ export function BillingOpsPanel({
                   {r.invoice.currency === "IDR" ? formatIDR(r.invoice.total_minor) : formatUSD(r.invoice.total_minor)}
                 </div>
                 <div className="text-[10px] text-zinc-500">
-                  Sub {r.invoice.currency === "IDR" ? formatIDR(r.invoice.subtotal_minor) : formatUSD(r.invoice.subtotal_minor)}
-                  {r.invoice.tax_minor > 0 ? ` + PPN ${formatIDR(r.invoice.tax_minor)}` : ""}
+                  Sub {formatCurrencyMinor(r.invoice.subtotal_minor, r.invoice.currency)}
+                  {r.invoice.tax_minor > 0 ? ` + Tax ${formatCurrencyMinor(r.invoice.tax_minor, r.invoice.currency)}` : ""}
                 </div>
               </div>
             </div>

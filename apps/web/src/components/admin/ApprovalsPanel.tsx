@@ -28,10 +28,14 @@ export function ApprovalsPanel({
 
   // Manual Four-Eyes Proposal Form
   const [actionType, setActionType] = useState("workspace.unfreeze");
-  const [targetRes, setTargetRes] = useState("ws_demo_01");
+  const [targetRes, setTargetRes] = useState("ws_dev_default");
   const [summary, setSummary] = useState("Unfreeze workspace after compromised key rotation");
   const [ticketRef, setTicketRef] = useState("SEC-2026-112");
   const [reason, setReason] = useState("Customer rotated API keys and cleaned bounce list");
+  const [ovPlan, setOvPlan] = useState("growth");
+  const [ovCurrency, setOvCurrency] = useState("IDR");
+  const [ovGateway, setOvGateway] = useState("midtrans");
+  const [ksActive, setKsActive] = useState(true);
 
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -64,18 +68,22 @@ export function ApprovalsPanel({
     setErr(null);
     setNotice(null);
     try {
+      const afterPayload: Record<string, unknown> =
+        actionType === "guard_rule.enforce"
+          ? { mode: "enforce" }
+          : actionType === "killswitch.toggle"
+            ? { active: ksActive }
+            : actionType === "billing.override"
+              ? { plan_code: ovPlan, currency: ovCurrency, gateway: ovGateway }
+              : { requested: true };
+
       const created = await createApprovalRequest(token, {
         action_type: actionType,
         target_resource: targetRes,
         summary,
         ticket_ref: ticketRef,
         reason,
-        after_payload:
-          actionType === "guard_rule.enforce"
-            ? { mode: "enforce" }
-            : actionType === "killswitch.toggle"
-              ? { active: true }
-              : { requested: true },
+        after_payload: afterPayload,
       });
       setNotice(
         `Queued Four-Eyes request ${created.id} (Maker: ${created.maker_email}). A DIFFERENT authorized admin must approve within 24h.`
@@ -283,6 +291,43 @@ export function ApprovalsPanel({
             placeholder="Mandatory justification for second approver"
             className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-zinc-100 md:col-span-2"
           />
+          {actionType === "billing.override" && (
+            <div className="grid grid-cols-3 gap-2 md:col-span-2">
+              <select
+                value={ovPlan}
+                onChange={(e) => setOvPlan(e.target.value)}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+              >
+                <option value="free">plan: free</option>
+                <option value="starter">plan: starter</option>
+                <option value="growth">plan: growth</option>
+                <option value="scale">plan: scale</option>
+              </select>
+              <select
+                value={ovCurrency}
+                onChange={(e) => setOvCurrency(e.target.value)}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+              >
+                <option value="IDR">IDR</option>
+                <option value="USD">USD</option>
+              </select>
+              <select
+                value={ovGateway}
+                onChange={(e) => setOvGateway(e.target.value)}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-zinc-100"
+              >
+                <option value="midtrans">midtrans</option>
+                <option value="xendit">xendit</option>
+                <option value="stripe">stripe</option>
+              </select>
+            </div>
+          )}
+          {actionType === "killswitch.toggle" && (
+            <label className="flex items-center gap-2 text-zinc-300 md:col-span-2">
+              <input type="checkbox" checked={ksActive} onChange={(e) => setKsActive(e.target.checked)} />
+              Activate Kill Switch (uncheck to deactivate)
+            </label>
+          )}
           <div className="md:col-span-2">
             <button
               type="submit"

@@ -602,6 +602,11 @@ func (m *Manager) CreateGuardRule(rule GuardRule) (GuardRule, error) {
 
 	cp := rule
 	m.mu.Lock()
+	if cp.ID == "" {
+		cp.ID = newID("rule")
+	} else if _, exists := m.rules[cp.ID]; exists {
+		cp.ID = newID("rule")
+	}
 	m.rules[cp.ID] = &cp
 	m.mu.Unlock()
 	return cp, nil
@@ -672,8 +677,15 @@ func (m *Manager) EvaluateCustomRules(workspaceID, from, subject, textBody, html
 	combinedBody := textBody + "\n" + htmlBody
 	combinedAll := from + "\n" + subject + "\n" + combinedBody
 
+	ruleIDs := make([]string, 0, len(m.rules))
+	for id := range m.rules {
+		ruleIDs = append(ruleIDs, id)
+	}
+	sort.Strings(ruleIDs)
+
 	var res RuleEvaluation
-	for _, r := range m.rules {
+	for _, id := range ruleIDs {
+		r := m.rules[id]
 		if !r.Enabled || r.compiled == nil {
 			continue
 		}

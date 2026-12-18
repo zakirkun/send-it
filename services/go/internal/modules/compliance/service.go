@@ -358,7 +358,6 @@ func CheckBrandLookalike(domain string) BrandCheckResult {
 		return BrandCheckResult{Domain: clean, Reason: "empty domain"}
 	}
 	labels := strings.Split(clean, ".")
-	normFull := normalizeHomoglyphs(clean)
 
 	for _, brand := range protectedBrands {
 		// Exact official root domain (e.g. bca.co.id / google.com) is flagged for manual brand ownership proof only if suspicious prefix/suffix exists
@@ -389,11 +388,28 @@ func CheckBrandLookalike(domain string) BrandCheckResult {
 					}
 				}
 			}
-			if len(brand) >= 5 && strings.Contains(normFull, brand) && !strings.HasSuffix(clean, "."+brand+".com") && !strings.HasSuffix(clean, "."+brand+".co.id") {
-				return BrandCheckResult{
-					Domain: clean, IsLookalike: true, MatchedBrand: brand,
-					Reason:    fmt.Sprintf("Domain embeds protected brand string '%s' on third-party TLD", brand),
-					RiskScore: 40,
+			if len(brand) >= 5 && !strings.HasSuffix(clean, "."+brand+".com") && !strings.HasSuffix(clean, "."+brand+".co.id") {
+				// Avoid false positives like "livingroom.com" ("livin") or "pineapple.com" ("apple"):
+				// require exact label/token match or brand + phishing lure affix (S4-19).
+				if normLbl == brand {
+					return BrandCheckResult{
+						Domain: clean, IsLookalike: true, MatchedBrand: brand,
+						Reason:    fmt.Sprintf("Domain uses protected brand label '%s' on third-party TLD", brand),
+						RiskScore: 40,
+					}
+				}
+				phishAffixes := []string{"login", "verify", "verifikasi", "secure", "akun", "auth", "otp", "support", "bank", "pay", "update", "official", "promo", "care", "help", "cs", "id"}
+				if strings.HasPrefix(normLbl, brand) || strings.HasSuffix(normLbl, brand) {
+					remainder := strings.TrimPrefix(strings.TrimSuffix(normLbl, brand), brand)
+					for _, affix := range phishAffixes {
+						if remainder == affix || strings.Contains(remainder, affix) {
+							return BrandCheckResult{
+								Domain: clean, IsLookalike: true, MatchedBrand: brand,
+								Reason:    fmt.Sprintf("Domain label '%s' combines protected brand '%s' with phishing lure '%s'", lbl, brand, affix),
+								RiskScore: 42,
+							}
+						}
+					}
 				}
 			}
 		}

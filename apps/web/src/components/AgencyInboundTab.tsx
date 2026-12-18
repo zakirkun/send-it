@@ -132,8 +132,13 @@ export function AgencyInboundTab({ apiKey }: { apiKey: string }) {
                 <button
                   type="button"
                   onClick={async () => {
-                    const res = await issueSubAccountKey(apiKey, s.id);
-                    setIssuedKey(res.plaintext);
+                    setErr(null);
+                    try {
+                      const res = await issueSubAccountKey(apiKey, s.id);
+                      setIssuedKey(res.plaintext);
+                    } catch (ex) {
+                      setErr(ex instanceof Error ? ex.message : "Failed to issue sub-account key");
+                    }
                   }}
                   className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-300 hover:bg-zinc-800"
                 >

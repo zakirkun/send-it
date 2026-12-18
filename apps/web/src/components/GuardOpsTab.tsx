@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   addSuppression,
+  adjudicateQuarantine,
   blockQuarantine,
   fetchTrust,
   listQuarantine,
@@ -14,12 +15,17 @@ import {
   TrustProfile,
   unfreezeTrust,
 } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 
 export function GuardOpsTab({ apiKey }: { apiKey: string }) {
+  const { lang, t } = useI18n();
   const [trust, setTrust] = useState<TrustProfile | null>(null);
   const [rateInfo, setRateInfo] = useState<{ limit: number; burst: number } | null>(null);
   const [quarantine, setQuarantine] = useState<QuarantineItem[]>([]);
   const [suppressions, setSuppressions] = useState<SuppressionEntry[]>([]);
+  const [adjudications, setAdjudications] = useState<
+    Record<string, { recommendation: string; confidence: number; explanation_en: string; explanation_id: string }>
+  >({});
   const [newEmail, setNewEmail] = useState("");
   const [newReason, setNewReason] = useState("manual");
   const [err, setErr] = useState<string | null>(null);
@@ -96,12 +102,17 @@ export function GuardOpsTab({ apiKey }: { apiKey: string }) {
               <button
                 type="button"
                 onClick={async () => {
-                  await unfreezeTrust(apiKey);
-                  await load();
+                  setErr(null);
+                  try {
+                    await unfreezeTrust(apiKey);
+                    await load();
+                  } catch (ex) {
+                    setErr(ex instanceof Error ? ex.message : "Could not unfreeze workspace");
+                  }
                 }}
                 className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white"
               >
-                Unfreeze Workspace
+                {t("Unfreeze Workspace", "Buka Bekuan Workspace")}
               </button>
             </div>
           ) : (
@@ -129,32 +140,65 @@ export function GuardOpsTab({ apiKey }: { apiKey: string }) {
                 <div>
                   <div className="font-medium text-zinc-100">{q.subject}</div>
                   <div className="mt-1 font-mono text-zinc-400">
-                    To: {q.to.join(", ")} · Layer: {q.trigger_layer} · Spam: {q.spam_score} · AI:{" "}
+                    To: {(q.to ?? []).join(", ")} · Layer: {q.trigger_layer} · Spam: {q.spam_score} · AI:{" "}
                     {q.ai_phish_score} ({q.ai_threat_category})
                   </div>
+                  {adjudications[q.id] && (
+                    <div className="mt-2 rounded border border-sky-500/30 bg-sky-500/10 p-2 text-[11px] text-sky-200">
+                      <strong className="font-mono uppercase">
+                        AI {adjudications[q.id].recommendation} ({Math.round(adjudications[q.id].confidence * 100)}%):
+                      </strong>{" "}
+                      {lang === "id" ? adjudications[q.id].explanation_id : adjudications[q.id].explanation_en}
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {q.status === "pending_review" ? (
                     <>
                       <button
                         type="button"
                         onClick={async () => {
-                          await releaseQuarantine(apiKey, q.id);
-                          await load();
+                          setErr(null);
+                          try {
+                            const verdict = await adjudicateQuarantine(apiKey, q.id);
+                            setAdjudications((prev) => ({ ...prev, [q.id]: verdict }));
+                          } catch (ex) {
+                            setErr(ex instanceof Error ? ex.message : "AI adjudication failed");
+                          }
                         }}
-                        className="rounded-md bg-emerald-500/20 px-3 py-1 text-emerald-300 hover:bg-emerald-500/30"
+                        className="rounded-md border border-sky-500/40 px-2.5 py-1 text-sky-300 hover:bg-sky-500/10"
                       >
-                        Release &amp; Send
+                        {t("AI Adjudicate", "Analisis AI")}
                       </button>
                       <button
                         type="button"
                         onClick={async () => {
-                          await blockQuarantine(apiKey, q.id);
-                          await load();
+                          setErr(null);
+                          try {
+                            await releaseQuarantine(apiKey, q.id);
+                            await load();
+                          } catch (ex) {
+                            setErr(ex instanceof Error ? ex.message : "Release failed");
+                          }
+                        }}
+                        className="rounded-md bg-emerald-500/20 px-3 py-1 text-emerald-300 hover:bg-emerald-500/30"
+                      >
+                        {t("Release & Send", "Lepas & Kirim")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setErr(null);
+                          try {
+                            await blockQuarantine(apiKey, q.id);
+                            await load();
+                          } catch (ex) {
+                            setErr(ex instanceof Error ? ex.message : "Block failed");
+                          }
                         }}
                         className="rounded-md bg-rose-500/20 px-3 py-1 text-rose-300 hover:bg-rose-500/30"
                       >
-                        Confirm Block
+                        {t("Confirm Block", "Konfirmasi Blokir")}
                       </button>
                     </>
                   ) : (
@@ -214,12 +258,17 @@ export function GuardOpsTab({ apiKey }: { apiKey: string }) {
                 <button
                   type="button"
                   onClick={async () => {
-                    await removeSuppression(apiKey, s.email);
-                    await load();
+                    setErr(null);
+                    try {
+                      await removeSuppression(apiKey, s.email);
+                      await load();
+                    } catch (ex) {
+                      setErr(ex instanceof Error ? ex.message : "Remove suppression failed");
+                    }
                   }}
                   className="text-zinc-500 hover:text-rose-300"
                 >
-                  Remove
+                  {t("Remove", "Hapus")}
                 </button>
               </div>
             ))}

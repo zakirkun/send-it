@@ -295,8 +295,16 @@ export function DomainsTab({ apiKey }: { apiKey: string }) {
                         type="button"
                         disabled={busy}
                         onClick={async () => {
-                          await deleteDomain(apiKey, dom.id);
-                          await load();
+                          setBusy(true);
+                          setErr(null);
+                          try {
+                            await deleteDomain(apiKey, dom.id);
+                            await load();
+                          } catch (ex) {
+                            setErr(ex instanceof Error ? ex.message : "Failed to delete domain");
+                          } finally {
+                            setBusy(false);
+                          }
                         }}
                         className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-400 hover:text-rose-300"
                       >
@@ -325,8 +333,8 @@ export function DomainsTab({ apiKey }: { apiKey: string }) {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-zinc-800/60">
-                        {dom.records.map((rec) => (
-                          <tr key={rec.host}>
+                        {(dom.records ?? []).map((rec) => (
+                          <tr key={`${rec.purpose}-${rec.host}`}>
                             <td className="py-2 pr-3 text-zinc-300">
                               {rec.purpose}
                               {rec.required && <span className="ml-1 text-amber-400">*</span>}
@@ -380,6 +388,23 @@ export function DomainsTab({ apiKey }: { apiKey: string }) {
                       >
                         Send Test from no-reply@{dom.domain_name}
                       </button>
+                    </div>
+                  )}
+
+                  {(dom.history ?? []).length > 0 && (
+                    <div className="mt-4 border-t border-zinc-800 pt-3 font-mono text-[11px] text-zinc-400">
+                      <div className="mb-1.5 font-semibold text-zinc-300">Onboarding Audit History</div>
+                      <div className="space-y-1">
+                        {(dom.history ?? []).slice(0, 6).map((ev, idx) => (
+                          <div key={`${ev.timestamp}-${idx}`} className="flex flex-wrap justify-between gap-2 rounded bg-zinc-950 px-2.5 py-1">
+                            <span>
+                              <span className="text-emerald-400">{ev.action}</span> · {ev.actor}
+                              {ev.note ? ` (${ev.note})` : ""}
+                            </span>
+                            <span className="text-zinc-500">{ev.timestamp}</span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>

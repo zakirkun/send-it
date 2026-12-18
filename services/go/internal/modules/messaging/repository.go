@@ -457,7 +457,12 @@ func (s *MemoryStore) ListQuarantine(workspaceID string) []QuarantineItem {
 			out = append(out, cloneQuarantine(q))
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
 	return out
 }
 
@@ -607,7 +612,12 @@ func (s *MemoryStore) ListSuppressions(workspaceID string) []SuppressionEntry {
 			out = append(out, *e)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].Email < out[j].Email
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
 	return out
 }
 
@@ -659,9 +669,29 @@ func tierForScore(score int) string {
 }
 
 func (s *MemoryStore) GetTrustProfile(workspaceID, defaultTier string) TrustProfile {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return cloneTrust(s.ensureTrustLocked(workspaceID, defaultTier))
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	tp, ok := s.trust[workspaceID]
+	if !ok {
+		score := initialScoreForTier(defaultTier)
+		return TrustProfile{
+			WorkspaceID: workspaceID,
+			TrustScore:  score,
+			TrustTier:   tierForScore(score),
+			UpdatedAt:   time.Now().UTC(),
+		}
+	}
+	cp := cloneTrust(tp)
+	cutoff := time.Now().UTC().Add(-10 * time.Minute)
+	kept := make([]time.Time, 0, len(cp.RecentBlockTimes))
+	for _, ts := range cp.RecentBlockTimes {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	cp.RecentBlockTimes = kept
+	cp.HardBlocks10Min = len(kept)
+	return cp
 }
 
 func (s *MemoryStore) ensureTrustLocked(workspaceID, defaultTier string) *TrustProfile {

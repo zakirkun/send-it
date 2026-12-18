@@ -819,3 +819,22 @@ paths:
 
   /v1/developer/mcp-manifest:
     get: { summary: Retrieve Model Context Protocol (MCP) tool definitions and client config for AI-agent email integration, responses: { "200": { description: MCP manifest } } }
+
+  /v1/templates:
+    get: { summary: List broadcast email templates for workspace campaigns, responses: { "200": { description: Broadcast templates } } }
+    post: { summary: Create a broadcast email template with HTML and plain-text bodies, responses: { "201": { description: Template created } } }
+
+  /v1/webhooks/{id}:
+    delete: { summary: Delete a workspace webhook endpoint by ID, responses: { "200": { description: Webhook deleted } } }
+
+  /v1/user/auth/logout:
+    post: { summary: Revoke the active customer portal session token immediately, responses: { "200": { description: Logged out } } }
+
+  /v1/user/auth/mfa/confirm:
+    post: { summary: Confirm customer TOTP enrollment with a verified 6-digit RFC 6238 code before activating MFA, responses: { "200": { description: MFA activated } } }
+
+  /v1/admin/tenants/impersonations:
+    get: { summary: List active and historical JIT tenant impersonation grants (admin:tenants:read), responses: { "200": { description: Impersonation ledger } } }
+
+  /v1/internal/kumomta/events:
+    post: { summary: Internal KumoMTA bounce, delivery, and feedback-loop webhook ingestion authenticated via X-Internal-Token, responses: { "200": { description: Events ingested } } }

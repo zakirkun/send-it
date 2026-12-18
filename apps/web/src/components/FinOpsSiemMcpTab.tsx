@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { formatCurrencyMinor } from "@/lib/httpClient";
+import { useI18n } from "@/lib/i18n";
 import {
   BillingForecast,
   exportSIEMAuditText,
@@ -14,10 +16,11 @@ import {
 } from "@/lib/studioFinopsApi";
 
 function fmtIDR(v: number) {
-  return `Rp ${v.toLocaleString("id-ID")}`;
+  return formatCurrencyMinor(v, "IDR");
 }
 
 export function FinOpsSiemMcpTab({ apiKey }: { apiKey: string }) {
+  const { t } = useI18n();
   const [forecast, setForecast] = useState<BillingForecast | null>(null);
   const [spendCap, setSpendCap] = useState<SpendCapPolicy | null>(null);
   const [taxProfile, setTaxProfile] = useState<TaxProfile | null>(null);
@@ -103,9 +106,13 @@ export function FinOpsSiemMcpTab({ apiKey }: { apiKey: string }) {
                   : `$${(forecast.projected_total_minor / 100).toFixed(2)}`}
               </div>
             </div>
-            <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-              <div className="text-zinc-500">Projected PPN 11% Eff</div>
-              <div className="mt-1 text-lg font-bold text-zinc-200">{fmtIDR(forecast.projected_tax_minor)}</div>
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 tabular-nums">
+              <div className="text-zinc-500">
+                {forecast.currency === "IDR" ? t("Projected PPN 11% Eff", "Estimasi PPN 11% Efektif") : t("Projected Tax (USD)", "Estimasi Pajak (USD)")}
+              </div>
+              <div className="mt-1 text-lg font-bold text-zinc-200">
+                {formatCurrencyMinor(forecast.projected_tax_minor, forecast.currency)}
+              </div>
             </div>
             <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
               <div className="text-zinc-500">Spend Cap Utilization</div>
@@ -131,11 +138,18 @@ export function FinOpsSiemMcpTab({ apiKey }: { apiKey: string }) {
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <label className="text-zinc-400">
-                  Hard Cap ({spendCap.currency})
+                  {spendCap.currency === "USD" ? "Hard Cap (USD $)" : "Hard Cap (IDR Rp)"}
                   <input
                     type="number"
-                    value={spendCap.hard_cap_minor}
-                    onChange={(e) => setSpendCap({ ...spendCap, hard_cap_minor: Number(e.target.value) })}
+                    step={spendCap.currency === "USD" ? "0.01" : "1000"}
+                    value={spendCap.currency === "USD" ? Number((spendCap.hard_cap_minor / 100).toFixed(2)) : spendCap.hard_cap_minor}
+                    onChange={(e) => {
+                      const raw = Number(e.target.value) || 0;
+                      setSpendCap({
+                        ...spendCap,
+                        hard_cap_minor: spendCap.currency === "USD" ? Math.round(raw * 100) : Math.round(raw),
+                      });
+                    }}
                     className="mt-1 w-full rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100"
                   />
                 </label>
@@ -156,9 +170,14 @@ export function FinOpsSiemMcpTab({ apiKey }: { apiKey: string }) {
               <button
                 type="button"
                 onClick={async () => {
-                  await saveSpendCap(apiKey, spendCap);
-                  setNotice("Saved Hard Monthly Spend Cap policy.");
-                  await load();
+                  setErr(null);
+                  try {
+                    await saveSpendCap(apiKey, spendCap);
+                    setNotice("Saved Hard Monthly Spend Cap policy.");
+                    await load();
+                  } catch (ex) {
+                    setErr(ex instanceof Error ? ex.message : "Failed to save spend cap");
+                  }
                 }}
                 className="rounded-lg bg-emerald-500 px-4 py-1.5 font-medium text-zinc-950"
               >
@@ -181,6 +200,14 @@ export function FinOpsSiemMcpTab({ apiKey }: { apiKey: string }) {
                 <input value={taxProfile.billing_email} onChange={(e) => setTaxProfile({ ...taxProfile, billing_email: e.target.value })} placeholder="finance@company.co.id" className="rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100" />
               </div>
               <input value={taxProfile.tax_address} onChange={(e) => setTaxProfile({ ...taxProfile, tax_address: e.target.value })} placeholder="Registered Tax Address" className="w-full rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100" />
+              <label className="flex items-center gap-2 text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={Boolean(taxProfile.is_pkp)}
+                  onChange={(e) => setTaxProfile({ ...taxProfile, is_pkp: e.target.checked })}
+                />
+                {t("Registered Indonesian PKP Entity (requires 15/16-digit NPWP)", "Pengusaha Kena Pajak / PKP (wajib NPWP 15/16 digit)")}
+              </label>
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"
@@ -259,9 +286,13 @@ export function FinOpsSiemMcpTab({ apiKey }: { apiKey: string }) {
             {mcpManifest && (
               <button
                 type="button"
-                onClick={() => {
-                  void navigator.clipboard.writeText(JSON.stringify(mcpManifest, null, 2));
-                  setNotice("Copied MCP AI-Agent JSON manifest to clipboard.");
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(JSON.stringify(mcpManifest, null, 2));
+                    setNotice("Copied MCP AI-Agent JSON manifest to clipboard.");
+                  } catch {
+                    setErr("Clipboard permission denied; copy manually from preview box.");
+                  }
                 }}
                 className="rounded border border-sky-500/40 px-2.5 py-1 font-mono text-[11px] text-sky-300"
               >

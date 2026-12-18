@@ -14,12 +14,15 @@ import {
   updatePreferenceConfig,
   updateSunsetPolicy,
 } from "@/lib/engagementDeliverabilityApi";
+import { useI18n } from "@/lib/i18n";
 
 export function EngagementPrefsTab({ apiKey }: { apiKey: string }) {
+  const { t } = useI18n();
   const [contacts, setContacts] = useState<ContactEngagementItem[]>([]);
-  const [selected, setSelected] = useState<ContactEngagementItem | null>(null);
+  const [selectedEmail, setSelectedEmail] = useState<string>("");
   const [tierFilter, setTierFilter] = useState("all");
   const [sunsetPolicy, setSunsetPolicy] = useState<SunsetPolicy | null>(null);
+  const selected = contacts.find((c) => c.email === selectedEmail) ?? null;
 
   // Preference Center Branding & Token Generator
   const [prefCfg, setPrefCfg] = useState<PreferenceCenterConfig | null>(null);
@@ -89,7 +92,7 @@ export function EngagementPrefsTab({ apiKey }: { apiKey: string }) {
             {contacts.map((c) => (
               <div
                 key={c.email}
-                onClick={() => setSelected(c)}
+                onClick={() => setSelectedEmail(c.email)}
                 className={`cursor-pointer rounded-lg border p-3 transition ${
                   selected?.email === c.email ? "border-emerald-500 bg-emerald-500/10" : "border-zinc-800 bg-zinc-950 hover:border-zinc-700"
                 }`}
@@ -124,13 +127,18 @@ export function EngagementPrefsTab({ apiKey }: { apiKey: string }) {
                     type="button"
                     onClick={async (e) => {
                       e.stopPropagation();
-                      await recordEngagementEvent(apiKey, {
-                        email: c.email,
-                        event_type: "clicked",
-                        detail: "Simulated click in Contact 360°",
-                      });
-                      setNotice(`Recorded click event for ${c.email}; score recalculated.`);
-                      await load();
+                      setErr(null);
+                      try {
+                        await recordEngagementEvent(apiKey, {
+                          email: c.email,
+                          event_type: "clicked",
+                          detail: "Simulated click in Contact 360°",
+                        });
+                        setNotice(`Recorded click event for ${c.email}; score recalculated.`);
+                        await load();
+                      } catch (ex) {
+                        setErr(ex instanceof Error ? ex.message : "Failed to record click event");
+                      }
                     }}
                     className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:border-emerald-500"
                   >
@@ -176,6 +184,25 @@ export function EngagementPrefsTab({ apiKey }: { apiKey: string }) {
             <h3 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-300">
               Automated Sunset Policy (Reputation Shield)
             </h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={Boolean(sunsetPolicy.enabled)}
+                  onChange={(e) => setSunsetPolicy({ ...sunsetPolicy, enabled: e.target.checked })}
+                />
+                {t("Enable Automated Daily Sunset", "Aktifkan Sunset Otomatis Harian")}
+              </label>
+              <select
+                value={sunsetPolicy.action || "suppress"}
+                onChange={(e) => setSunsetPolicy({ ...sunsetPolicy, action: e.target.value })}
+                className="rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1 font-mono text-zinc-100"
+              >
+                <option value="suppress">suppress</option>
+                <option value="tag_cold">tag_cold</option>
+                <option value="reengagement_drip">reengagement_drip</option>
+              </select>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               <label className="text-zinc-400">
                 Inactive Days Threshold
@@ -200,8 +227,13 @@ export function EngagementPrefsTab({ apiKey }: { apiKey: string }) {
               <button
                 type="button"
                 onClick={async () => {
-                  await updateSunsetPolicy(apiKey, sunsetPolicy);
-                  setNotice("Updated Auto-Sunset policy settings.");
+                  setErr(null);
+                  try {
+                    await updateSunsetPolicy(apiKey, sunsetPolicy);
+                    setNotice("Updated Auto-Sunset policy settings.");
+                  } catch (ex) {
+                    setErr(ex instanceof Error ? ex.message : "Failed to save sunset policy");
+                  }
                 }}
                 className="rounded-lg border border-zinc-700 px-3 py-1.5 text-zinc-200 hover:bg-zinc-800"
               >
@@ -210,13 +242,18 @@ export function EngagementPrefsTab({ apiKey }: { apiKey: string }) {
               <button
                 type="button"
                 onClick={async () => {
-                  const res = await runAutoSunsetSweep(apiKey);
-                  setNotice(
-                    res.sunsetted_count > 0
-                      ? `Auto-Sunset suppressed ${res.sunsetted_count} Cold contact(s): ${res.sunsetted_emails.join(", ")}`
-                      : "Auto-Sunset sweep complete: 0 unengaged cold contacts matched."
-                  );
-                  await load();
+                  setErr(null);
+                  try {
+                    const res = await runAutoSunsetSweep(apiKey);
+                    setNotice(
+                      res.sunsetted_count > 0
+                        ? `Auto-Sunset suppressed ${res.sunsetted_count} Cold contact(s): ${(res.sunsetted_emails ?? []).join(", ")}`
+                        : "Auto-Sunset sweep complete: 0 unengaged cold contacts matched."
+                    );
+                    await load();
+                  } catch (ex) {
+                    setErr(ex instanceof Error ? ex.message : "Auto-Sunset sweep failed");
+                  }
                 }}
                 className="rounded-lg bg-amber-400 px-3.5 py-1.5 font-semibold text-zinc-950 hover:bg-amber-300"
               >
@@ -259,8 +296,13 @@ export function EngagementPrefsTab({ apiKey }: { apiKey: string }) {
             <button
               type="button"
               onClick={async () => {
-                await updatePreferenceConfig(apiKey, prefCfg);
-                setNotice("Saved Hosted Preference Center branding.");
+                setErr(null);
+                try {
+                  await updatePreferenceConfig(apiKey, prefCfg);
+                  setNotice("Saved Hosted Preference Center branding.");
+                } catch (ex) {
+                  setErr(ex instanceof Error ? ex.message : "Failed to save branding");
+                }
               }}
               className="mt-2.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 font-medium text-zinc-950"
             >
@@ -279,9 +321,14 @@ export function EngagementPrefsTab({ apiKey }: { apiKey: string }) {
                 <button
                   type="button"
                   onClick={async () => {
-                    const res = await mintPreferenceToken(apiKey, mintEmail);
-                    setMintedPath(res.path);
-                    setNotice(`Generated signed preference link for ${res.email}.`);
+                    setErr(null);
+                    try {
+                      const res = await mintPreferenceToken(apiKey, mintEmail);
+                      setMintedPath(res.path);
+                      setNotice(`Generated signed preference link for ${res.email}.`);
+                    } catch (ex) {
+                      setErr(ex instanceof Error ? ex.message : "Failed to mint preference token");
+                    }
                   }}
                   className="rounded border border-sky-500/40 px-3 py-1.5 text-sky-300"
                 >

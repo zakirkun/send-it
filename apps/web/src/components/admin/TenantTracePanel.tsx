@@ -33,7 +33,7 @@ export function TenantTracePanel({
   const [tenantQuery, setTenantQuery] = useState("");
   const [tenants, setTenants] = useState<Tenant360Summary[]>([]);
   const [impersonations, setImpersonations] = useState<ImpersonationRecord[]>([]);
-  const [impWS, setImpWS] = useState("ws_demo_01");
+  const [impWS, setImpWS] = useState("ws_dev_default");
   const [impTicket, setImpTicket] = useState("ZD-2026-441");
   const [impReason, setImpReason] = useState("Investigate DMARC / SMTP delivery ticket");
   const [impReadOnly, setImpReadOnly] = useState(true);

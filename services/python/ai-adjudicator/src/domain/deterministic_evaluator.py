@@ -36,6 +36,19 @@ BENIGN_TRANSACTIONAL_CUES: tuple[str, ...] = (
 )
 
 
+HARD_THREAT_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "THREAT_INTEL_MALICIOUS_URL",
+        "MALWARE_ATTACHMENT",
+        "CLAMAV_VIRUS",
+        "ATTACHMENT_SIZE_EXCEEDED",
+        "URL_SHORTENER_ABUSE",
+        "AI_PHISHING_HIGH",
+        "HTML_HIDDEN_TEXT",
+    }
+)
+
+
 class DeterministicAdjudicator:
     """Domain service classifying gray-zone quarantined outbound emails."""
 
@@ -43,6 +56,12 @@ class DeterministicAdjudicator:
         visible_html = _HTML_TAG_RE.sub(" ", message.html_body or "")
         corpus = f"{message.sender} {message.subject} {message.text_body} {visible_html}".lower()
         risk_factors: list[str] = []
+
+        hard_symbols = [
+            sym for sym in (message.triggered_symbols or ()) if sym.upper() in HARD_THREAT_SYMBOLS
+        ]
+        if hard_symbols:
+            risk_factors.append(f"Hard Guard threat symbols triggered: {', '.join(hard_symbols)}")
 
         if message.ai_phish_score >= 0.75:
             risk_factors.append(
@@ -64,6 +83,7 @@ class DeterministicAdjudicator:
             len(risk_factors) >= 2
             or message.ai_phish_score >= 0.78
             or any("lure phrase" in factor for factor in risk_factors)
+            or any(sym.upper() in ("THREAT_INTEL_MALICIOUS_URL", "MALWARE_ATTACHMENT", "CLAMAV_VIRUS") for sym in hard_symbols)
         ):
             return AdjudicationVerdict(
                 quarantine_id=message.quarantine_id,
@@ -83,6 +103,7 @@ class DeterministicAdjudicator:
 
         if (
             benign_matches > 0
+            and not hard_symbols
             and message.ai_phish_score < 0.55
             and message.spam_score < 6.5
             and message.trust_tier not in ("T0",)

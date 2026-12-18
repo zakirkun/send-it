@@ -49,7 +49,12 @@ func (s *Server) registerAdminOperationsRoutes(mux *http.ServeMux) {
 
 func (s *Server) collectKnownWorkspaces() []string {
 	set := map[string]bool{
-		"ws_demo_01": true,
+		"ws_dev_default": true,
+	}
+	for _, wsID := range s.customerPortal.ListWorkspaceIDs() {
+		if wsID != "" {
+			set[wsID] = true
+		}
 	}
 	for _, tp := range s.messages.ListAllTrustProfiles() {
 		if tp.WorkspaceID != "" {
@@ -201,6 +206,16 @@ func (s *Server) handleAdminReleaseQuarantine(w http.ResponseWriter, r *http.Req
 		return
 	}
 	id := r.PathValue("id")
+	if pending, ok := s.messages.GetQuarantineByID(id); ok {
+		streamType := "transactional"
+		if strings.HasPrefix(strings.ToLower(pending.Stream), "mkt") || strings.Contains(strings.ToLower(pending.Stream), "broadcast") {
+			streamType = "broadcast"
+		}
+		if ksBlocked, _, ksReason, _ := s.governance.CheckSendAllowed(streamType, pending.To); ksBlocked {
+			writeError(w, http.StatusServiceUnavailable, "kill_switch_active", ksReason)
+			return
+		}
+	}
 	item, err := s.messages.ResolveQuarantineByID(id, "released")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "quarantine_error", err.Error())

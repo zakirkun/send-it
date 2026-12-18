@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"os"
@@ -425,7 +426,7 @@ func (s *Server) handleSendCampaign(w http.ResponseWriter, r *http.Request) {
 		}
 
 		renderedSubj := campaign.RenderVariables(rawSubj, vars)
-		renderedHTML := campaign.RenderVariables(cmp.HTMLBody, vars)
+		renderedHTML := campaign.RenderVariablesHTML(cmp.HTMLBody, vars)
 		// Rewrite HTTP(S) anchor links to signed click tracking links when TrackClicks enabled (S4-11).
 		if trackClicks {
 			renderedHTML = htmlHrefRe.ReplaceAllStringFunc(renderedHTML, func(match string) string {
@@ -452,7 +453,7 @@ func (s *Server) handleSendCampaign(w http.ResponseWriter, r *http.Request) {
 			pixelTag = fmt.Sprintf(`<img src="%s" width="1" height="1" alt="" />`, openPixelURL)
 		}
 		renderedHTML += fmt.Sprintf(`<br><p style="font-size:11px;color:#71717a;">%s · <a href="%s">Unsubscribe</a></p>%s`,
-			aud.PhysicalAddress, unsubURL, pixelTag)
+			html.EscapeString(aud.PhysicalAddress), html.EscapeString(unsubURL), pixelTag)
 		renderedText := campaign.RenderVariables(cmp.TextBody, vars) +
 			fmt.Sprintf("\n\n%s\nUnsubscribe: %s", aud.PhysicalAddress, unsubURL)
 
@@ -524,11 +525,28 @@ func (s *Server) handleTrackClick(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRFC8058Unsubscribe(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.tracking.DecodeForPurpose(r.PathValue("token"), tracking.PurposeUnsub)
+	rawToken := r.PathValue("token")
+	payload, err := s.tracking.DecodeForPurpose(rawToken, tracking.PurposeUnsub)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_token", "Invalid unsubscribe token.")
 		return
 	}
+
+	// Prevent email security scanners (Defender/Proofpoint/Mimecast) from mass-unsubscribing on GET prefetch (S4-15).
+	// Keep RFC 8058 immediate one-click unsubscribe on POST!
+	if r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		safeEmail := html.EscapeString(payload.Email)
+		safeAction := html.EscapeString("/t/unsub/" + rawToken)
+		_, _ = w.Write([]byte(fmt.Sprintf(
+			`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Confirm Unsubscribe · Send-It</title></head><body style="font-family:system-ui,-apple-system,sans-serif;padding:40px 20px;background:#09090b;color:#f4f4f5;display:flex;justify-content:center;"><div style="max-width:480px;width:100%%;background:#18181b;border:1px solid #27272a;border-radius:16px;padding:28px;"><h2 style="margin:0 0 8px 0;font-size:20px;">Confirm Unsubscribe / Konfirmasi Berhenti Berlangganan</h2><p style="color:#a1a1aa;font-size:14px;line-height:1.5;">Click below to unsubscribe <strong>%s</strong> from future marketing emails (RFC 8058 &amp; UU PDP Law No. 27/2022).</p><form method="POST" action="%s" style="margin-top:20px;"><input type="hidden" name="List-Unsubscribe" value="One-Click" /><button type="submit" style="background:#10b981;color:#09090b;border:none;border-radius:8px;padding:12px 20px;font-weight:600;font-size:14px;cursor:pointer;width:100%%;">Confirm Unsubscribe / Konfirmasi Berhenti</button></form></div></body></html>`,
+			safeEmail, safeAction,
+		)))
+		return
+	}
+
 	s.audiences.MarkUnsubscribed(payload.WorkspaceID, payload.Email, "rfc8058_one_click", r.RemoteAddr)
 	s.messages.AddSuppression(payload.WorkspaceID, payload.Email, "unsubscribe", "")
 	_ = s.guard.AddSuppression(r.Context(), payload.WorkspaceID, payload.Email, "unsubscribe")
@@ -537,16 +555,16 @@ func (s *Server) handleRFC8058Unsubscribe(w http.ResponseWriter, r *http.Request
 		"campaign_id": payload.CampaignID,
 		"message_id":  payload.MessageID,
 		"email":       payload.Email,
-		"rfc8058":     r.Method == http.MethodPost,
+		"rfc8058":     true,
 	})
 
-	if r.Method == http.MethodPost {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "unsubscribed", "rfc8058": true})
+	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<!doctype html><html lang="en"><body style="font-family:system-ui,sans-serif;padding:40px;background:#09090b;color:#f4f4f5"><h2>You have been unsubscribed / Anda telah berhenti berlangganan</h2><p>Your preference was recorded immediately under RFC 8058 &amp; UU PDP/GDPR compliance.</p></body></html>`))
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("<!doctype html><html><body style='font-family:sans-serif;padding:40px;background:#09090b;color:#f4f4f5'><h2>You have been unsubscribed</h2><p>Your preference was recorded immediately under RFC 8058 &amp; UU PDP/GDPR compliance.</p></body></html>"))
+	writeJSON(w, http.StatusOK, map[string]any{"status": "unsubscribed", "rfc8058": true})
 }
 
 func (s *Server) handleBillingSummary(w http.ResponseWriter, r *http.Request) {

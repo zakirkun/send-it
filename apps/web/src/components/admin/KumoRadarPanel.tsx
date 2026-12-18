@@ -1,8 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { ISPDeliverabilityGrid } from "@/components/charts/DeliverabilityCharts";
 import {
   fetchQueuesAndRadar,
+  ingestPostmasterMetric,
+  ingestSNDSMetric,
   MTAQueueSnapshot,
   mutateKumoQueue,
   PostmasterMetric,
@@ -32,6 +35,13 @@ export function KumoRadarPanel({
   const [mxConc, setMxConc] = useState(8);
   const [mxPerConn, setMxPerConn] = useState(20);
   const [mxBackoff, setMxBackoff] = useState("20m");
+
+  // Manual Telemetry Ingest (Postmaster v2 & Microsoft SNDS, S6-07)
+  const [pmDomain, setPmDomain] = useState("acme.co.id");
+  const [pmSpamPct, setPmSpamPct] = useState(0.08);
+  const [sndsIP, setSndsIP] = useState("198.51.100.10");
+  const [sndsColor, setSndsColor] = useState<"green" | "yellow" | "red">("green");
+  const [sndsTraps, setSndsTraps] = useState(0);
 
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -192,6 +202,34 @@ export function KumoRadarPanel({
               </div>
             ))}
           </div>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setErr(null);
+              try {
+                await ingestPostmasterMetric(token, {
+                  domain: pmDomain,
+                  workspace_id: "ws_dev_default",
+                  domain_reputation: pmSpamPct >= 0.3 ? "LOW" : "HIGH",
+                  ip_reputation: "HIGH",
+                  spam_rate_pct: Number(pmSpamPct),
+                  dkim_pass_pct: 99.4,
+                  spf_pass_pct: 99.1,
+                  dmarc_pass_pct: 98.8,
+                  tls_encrypted_pct: 99.9,
+                });
+                setNotice(`Ingested Google Postmaster metric for ${pmDomain}.`);
+                await load();
+              } catch (ex) {
+                handleErr(ex);
+              }
+            }}
+            className="mt-3 flex flex-wrap gap-2 border-t border-zinc-800 pt-3 font-mono text-xs"
+          >
+            <input value={pmDomain} onChange={(e) => setPmDomain(e.target.value)} placeholder="domain" className="flex-1 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-100" />
+            <input type="number" step="0.01" value={pmSpamPct} onChange={(e) => setPmSpamPct(Number(e.target.value))} className="w-20 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-100" />
+            <button type="submit" className="rounded border border-emerald-500/40 px-2.5 py-1 text-emerald-300">Ingest Postmaster</button>
+          </form>
         </section>
 
         <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
@@ -223,8 +261,49 @@ export function KumoRadarPanel({
               </div>
             ))}
           </div>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setErr(null);
+              try {
+                await ingestSNDSMetric(token, {
+                  ip_address: sndsIP,
+                  pool_name: "pool_shared_warm",
+                  color: sndsColor,
+                  complaint_rate_pct: sndsColor === "red" ? 0.45 : 0.04,
+                  spam_trap_hits: Number(sndsTraps),
+                  filter_result: sndsColor === "red" ? "Blocked (<10%)" : "Healthy (>90%)",
+                  sample_volume: 12000,
+                });
+                setNotice(`Ingested Microsoft SNDS telemetry for ${sndsIP} (${sndsColor.toUpperCase()}).`);
+                await load();
+              } catch (ex) {
+                handleErr(ex);
+              }
+            }}
+            className="mt-3 flex flex-wrap gap-2 border-t border-zinc-800 pt-3 font-mono text-xs"
+          >
+            <input value={sndsIP} onChange={(e) => setSndsIP(e.target.value)} placeholder="IPv4" className="flex-1 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-100" />
+            <select value={sndsColor} onChange={(e) => setSndsColor(e.target.value as "green" | "yellow" | "red")} className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-100">
+              <option value="green">green</option>
+              <option value="yellow">yellow</option>
+              <option value="red">red (auto-drain)</option>
+            </select>
+            <input type="number" min={0} value={sndsTraps} onChange={(e) => setSndsTraps(Number(e.target.value))} className="w-16 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-100" />
+            <button type="submit" className="rounded border border-amber-500/40 px-2.5 py-1 text-amber-300">Ingest SNDS</button>
+          </form>
         </section>
       </div>
+
+      <ISPDeliverabilityGrid
+        rows={[
+          { isp: "Gmail (Postmaster v2)", region: "Global", delivered: 42000, bounceRatePct: 0.35, complaintRatePct: postmaster[0]?.spam_rate_pct ?? 0.04, reputation: (postmaster[0]?.domain_reputation as "HIGH" | "MEDIUM" | "LOW") ?? "HIGH", avgHandoffMs: 390 },
+          { isp: "Outlook / M365 (SNDS)", region: "Global", delivered: 21500, bounceRatePct: 0.61, complaintRatePct: snds[0]?.complaint_rate_pct ?? 0.03, reputation: snds[0]?.color === "red" ? "LOW" : "HIGH", avgHandoffMs: 470 },
+          { isp: "Yahoo / AOL", region: "Global", delivered: 11200, bounceRatePct: 0.58, complaintRatePct: 0.04, reputation: "MEDIUM", avgHandoffMs: 510 },
+          { isp: "Apple iCloud Mail", region: "Global", delivered: 8400, bounceRatePct: 0.24, complaintRatePct: 0.01, reputation: "HIGH", avgHandoffMs: 410 },
+          { isp: "Indonesia Corporate MX", region: "ID (Jakarta)", delivered: 19800, bounceRatePct: 0.72, complaintRatePct: 0.015, reputation: "HIGH", avgHandoffMs: 305 },
+        ]}
+      />
 
       {/* Per-MX Traffic Shaping Studio */}
       <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">

@@ -1,20 +1,15 @@
 import { API_BASE } from "@/lib/api";
+import { safeFetchJSON } from "@/lib/httpClient";
 
 async function dxReq<T>(path: string, authToken: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  return safeFetchJSON<T>(`${API_BASE}${path}`, {
     ...init,
-    cache: "no-store",
     headers: {
       ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
     },
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error?.message ?? `HTTP ${res.status}`);
-  }
-  return data as T;
 }
 
 // --- Customer Auth, Onboarding & Workspace Team RBAC ---
@@ -66,6 +61,9 @@ export const userLogin = (payload: { email: string; password: string; totp_code?
     "",
     { method: "POST", body: JSON.stringify(payload) }
   );
+
+export const userLogout = (token: string) =>
+  dxReq<{ logged_out: boolean }>("/v1/user/auth/logout", token, { method: "POST" });
 
 export const userEnableMFA = (token: string) =>
   dxReq<{

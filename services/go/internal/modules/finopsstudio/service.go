@@ -291,27 +291,45 @@ func CompileVisualBlocks(brandName, accentColor, locale string, blocks []EmailBl
 	}, nil
 }
 
+// ResolveLocation loads an IANA timezone via time.LoadLocation with graceful fixed-offset fallback
+// for minimal container environments lacking full tzdata (S4-17).
+func ResolveLocation(tzName string) *time.Location {
+	tz := strings.TrimSpace(tzName)
+	if tz == "" {
+		tz = "Asia/Jakarta"
+	}
+	if loc, err := time.LoadLocation(tz); err == nil {
+		return loc
+	}
+	switch tz {
+	case "Asia/Jakarta", "Asia/Bangkok", "Asia/Ho_Chi_Minh":
+		return time.FixedZone(tz, 7*3600)
+	case "Asia/Makassar", "Asia/Singapore", "Asia/Kuala_Lumpur", "Asia/Manila":
+		return time.FixedZone(tz, 8*3600)
+	case "Asia/Jayapura", "Asia/Tokyo":
+		return time.FixedZone(tz, 9*3600)
+	case "America/New_York":
+		return time.FixedZone(tz, -5*3600)
+	case "Europe/London", "UTC":
+		return time.UTC
+	default:
+		return time.FixedZone("Asia/Jakarta", 7*3600)
+	}
+}
+
 // ComputeSTOPredictions produces a 24-hour individualized AI Send-Time Optimization delivery plan.
 func ComputeSTOPredictions(recipients []string, tzName string, historicalHours map[string]int) (STOPlan, error) {
 	if len(recipients) == 0 {
 		return STOPlan{}, errors.New("at least one recipient email is required")
 	}
-	if strings.TrimSpace(tzName) == "" {
+	tzName = strings.TrimSpace(tzName)
+	if tzName == "" {
 		tzName = "Asia/Jakarta"
 	}
-	offsetHours := 7 // Default WIB (UTC+7)
-	switch tzName {
-	case "Asia/Makassar", "Asia/Singapore":
-		offsetHours = 8
-	case "Asia/Jayapura":
-		offsetHours = 9
-	case "UTC":
-		offsetHours = 0
-	case "America/New_York":
-		offsetHours = -5
-	}
+	loc := ResolveLocation(tzName)
 
 	now := time.Now().UTC()
+	nowLocal := now.In(loc)
 	slots := make([]RecipientSTOSlot, 0, len(recipients))
 	historicalMatched := 0
 
@@ -338,12 +356,12 @@ func ComputeSTOPredictions(recipients []string, tzName string, historicalHours m
 			rationale = fmt.Sprintf("Regional %s cohort prime window (%02d:00 local) — staggered to avoid ISP bursts", tzName, recHour)
 		}
 
-		// Compute next UTC timestamp matching recHour in target timezone
-		utcHour := (recHour - offsetHours + 24) % 24
-		candidate := time.Date(now.Year(), now.Month(), now.Day(), utcHour, 0, 0, 0, time.UTC)
-		if !candidate.After(now) {
-			candidate = candidate.Add(24 * time.Hour)
+		// Compute next UTC timestamp matching recHour in target IANA/DST timezone
+		candidateLocal := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), recHour, 0, 0, 0, loc)
+		if !candidateLocal.After(nowLocal) {
+			candidateLocal = candidateLocal.AddDate(0, 0, 1)
 		}
+		candidate := candidateLocal.UTC()
 		slots = append(slots, RecipientSTOSlot{
 			Email:           email,
 			RecommendedHour: recHour,

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"regexp"
 	"sort"
 	"strings"
@@ -1001,9 +1002,9 @@ func (m *Manager) RenderTemplate(workspaceID, idOrSlug, locale string, requested
 
 	extracted := extractVars(content.Subject + " " + content.HTMLBody + " " + content.TextBody)
 	subj := substituteVars(content.Subject, vars)
-	html := substituteVars(content.HTMLBody, vars)
+	htmlBody := substituteVarsHTML(content.HTMLBody, vars)
 	txt := substituteVars(content.TextBody, vars)
-	htmlBytes := len([]byte(html))
+	htmlBytes := len([]byte(htmlBody))
 
 	return RenderedTemplate{
 		TemplateID:    tpl.ID,
@@ -1011,7 +1012,7 @@ func (m *Manager) RenderTemplate(workspaceID, idOrSlug, locale string, requested
 		Version:       tv.Version,
 		LocaleUsed:    loc,
 		Subject:       subj,
-		HTMLBody:      html,
+		HTMLBody:      htmlBody,
 		TextBody:      txt,
 		RTL:           content.RTL,
 		HTMLBytes:     htmlBytes,
@@ -1271,6 +1272,29 @@ func (m *Manager) ScrubSubjectPII(workspaceID, email string) int {
 	return scrubbed
 }
 
+// ListWorkspaceIDs returns all workspace IDs known via registered customer users or teams (S4-17).
+func (m *Manager) ListWorkspaceIDs() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	set := make(map[string]bool)
+	for _, u := range m.users {
+		if u.WorkspaceID != "" {
+			set[u.WorkspaceID] = true
+		}
+	}
+	for wsID := range m.teamMembers {
+		if wsID != "" {
+			set[wsID] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for id := range set {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // --- Helpers ---
 
 func substituteVars(tmpl string, vars map[string]any) string {
@@ -1284,6 +1308,22 @@ func substituteVars(tmpl string, vars map[string]any) string {
 		}
 		if val, ok := vars[sub[1]]; ok {
 			return fmt.Sprint(val)
+		}
+		return match
+	})
+}
+
+func substituteVarsHTML(tmpl string, vars map[string]any) string {
+	if len(vars) == 0 {
+		return tmpl
+	}
+	return varPattern.ReplaceAllStringFunc(tmpl, func(match string) string {
+		sub := varPattern.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		if val, ok := vars[sub[1]]; ok {
+			return html.EscapeString(fmt.Sprint(val))
 		}
 		return match
 	})

@@ -188,21 +188,19 @@ func (m *Manager) ApplyPaymentWebhook(provider, eventID, workspaceID, planCode, 
 }
 
 func (m *Manager) GetSubscription(workspaceID string) Subscription {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	sub, ok := m.subs[workspaceID]
-	if !ok {
-		sub = &Subscription{
-			WorkspaceID: workspaceID,
-			PlanCode:    "starter",
-			Currency:    "IDR",
-			Gateway:     "midtrans",
-			Status:      "active",
-			UpdatedAt:   time.Now().UTC(),
-		}
-		m.subs[workspaceID] = sub
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if sub, ok := m.subs[workspaceID]; ok {
+		return *sub
 	}
-	return *sub
+	return Subscription{
+		WorkspaceID: workspaceID,
+		PlanCode:    "free",
+		Currency:    "IDR",
+		Gateway:     "midtrans",
+		Status:      "active",
+		UpdatedAt:   time.Now().UTC(),
+	}
 }
 
 func (m *Manager) SetSubscription(workspaceID, planCode, currency, gateway string) (Subscription, error) {

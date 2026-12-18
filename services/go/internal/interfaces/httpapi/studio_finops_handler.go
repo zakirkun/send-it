@@ -97,10 +97,11 @@ func (s *Server) handleComputeSTOPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed STO request JSON.")
 		return
 	}
+	loc := finopsstudio.ResolveLocation(req.Timezone)
 	hist := make(map[string]int)
 	for _, c := range s.engagement.ListContactsEngagement(principal.WorkspaceID, "") {
 		if c.LastOpenedAt != nil {
-			hist[c.Email] = (c.LastOpenedAt.UTC().Hour() + 7) % 24
+			hist[c.Email] = c.LastOpenedAt.In(loc).Hour()
 		}
 	}
 	plan, err := finopsstudio.ComputeSTOPredictions(req.Recipients, req.Timezone, hist)
@@ -186,8 +187,13 @@ func (s *Server) handleSelfServeEFaktur(w http.ResponseWriter, r *http.Request) 
 	}
 	inv := s.billing.CalculateInvoice(principal.WorkspaceID)
 	harga := inv.SubtotalMinor + inv.OverageMinor
-	if inv.Currency != "IDR" || harga == 0 {
-		harga = 749000
+	if inv.Currency != "IDR" {
+		writeError(w, http.StatusBadRequest, "efaktur_not_applicable", "Indonesian Coretax e-Faktur (PMK 131/2024) is only available for IDR-billed subscriptions.")
+		return
+	}
+	if harga <= 0 {
+		writeError(w, http.StatusBadRequest, "efaktur_zero_amount", "Cannot generate e-Faktur for a Rp 0 invoice (Free plan or zero taxable base).")
+		return
 	}
 	ef, err := enterprise.GenerateCoreTaxEFaktur("INV-SELF-"+time.Now().UTC().Format("20060102"), tp.NPWP16, tp.CompanyLegalName, harga)
 	if err != nil {

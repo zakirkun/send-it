@@ -12,17 +12,17 @@ from src.application.dto.adjudication_dto import (
 
 
 class AdjudicateEmailHttpRequest(BaseModel):
-    quarantine_id: str
-    workspace_id: str
-    trust_tier: str = "T1"
-    sender: str
-    subject: str
-    text_body: str = ""
-    html_body: str = ""
-    spam_score: float = 0.0
-    ai_phish_score: float = 0.0
-    ai_threat_category: str = "benign"
-    triggered_symbols: list[str] = Field(default_factory=list)
+    quarantine_id: str = Field(..., min_length=1, max_length=128)
+    workspace_id: str = Field(..., min_length=1, max_length=128)
+    trust_tier: str = Field(default="T1", max_length=8)
+    sender: str = Field(..., min_length=1, max_length=320)
+    subject: str = Field(..., max_length=1000)
+    text_body: str = Field(default="", max_length=200_000)
+    html_body: str = Field(default="", max_length=500_000)
+    spam_score: float = Field(default=0.0, ge=0.0, le=100.0)
+    ai_phish_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    ai_threat_category: str = Field(default="benign", max_length=64)
+    triggered_symbols: list[str] = Field(default_factory=list, max_length=64)
 
     def to_dto(self) -> AdjudicateEmailRequestDto:
         return AdjudicateEmailRequestDto(

@@ -100,9 +100,24 @@ export function RbacManagerPanel({
 
   async function toggleRolePerm(role: DynamicRole, permCode: string) {
     if (role.slug === "super_admin") return;
-    const next = role.permissions.includes(permCode)
-      ? role.permissions.filter((p) => p !== permCode)
-      : [...role.permissions, permCode];
+    const matchedWildcard = role.permissions.find(
+      (g) => g.endsWith(":*") && permCode.startsWith(g.slice(0, -1))
+    );
+    let next: string[];
+    if (role.permissions.includes(permCode)) {
+      next = role.permissions.filter((p) => p !== permCode);
+    } else if (matchedWildcard) {
+      // Expand wildcard into explicit permissions minus the revoked code (S6-12)
+      const prefix = matchedWildcard.slice(0, -1);
+      const expanded = perms
+        .map((p) => p.code)
+        .filter((code) => code.startsWith(prefix) && code !== permCode);
+      next = Array.from(
+        new Set([...role.permissions.filter((p) => p !== matchedWildcard), ...expanded])
+      );
+    } else {
+      next = [...role.permissions, permCode];
+    }
     try {
       await updateRBACRole(token, role.id, { permissions: next });
       setNotice(`Updated permissions on role '${role.slug}'.`);
@@ -326,13 +341,30 @@ export function RbacManagerPanel({
                     </span>
                   )}
                 </div>
-                <div className="mt-1 text-[11px] text-zinc-400">
-                  Roles: {u.role_ids.join(", ")}
-                  {u.deny_permissions && u.deny_permissions.length > 0 && (
-                    <span className="ml-2 text-rose-400">
-                      DENY: [{u.deny_permissions.join(", ")}]
-                    </span>
-                  )}
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
+                  <span>Roles: {(u.role_ids ?? []).join(", ")}</span>
+                  {(u.deny_permissions ?? []).map((denyCode) => (
+                    <button
+                      key={denyCode}
+                      type="button"
+                      title="Click to remove explicit deny override"
+                      onClick={async () => {
+                        try {
+                          await updateAdminUser(token, u.id, {
+                            deny_permissions: (u.deny_permissions ?? []).filter((d) => d !== denyCode),
+                          });
+                          setNotice(`Removed deny override '${denyCode}' from ${u.email}.`);
+                          await load();
+                          onNavRefresh();
+                        } catch (ex) {
+                          handleActionErr(ex);
+                        }
+                      }}
+                      className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300 hover:bg-rose-500/25"
+                    >
+                      DENY: {denyCode} ×
+                    </button>
+                  ))}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">

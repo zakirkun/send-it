@@ -8,6 +8,8 @@ import {
   SandboxMessageItem,
   sendAdvancedEmail,
 } from "@/lib/customerPortalApi";
+import { buildSafePreviewSrcDoc } from "@/lib/httpClient";
+import { useI18n } from "@/lib/i18n";
 
 export function SandboxInboxTab({
   apiKey,
@@ -16,28 +18,28 @@ export function SandboxInboxTab({
   apiKey: string;
   onActivityChange?: () => void;
 }) {
+  const { t } = useI18n();
   const [messages, setMessages] = useState<SandboxMessageItem[]>([]);
-  const [selected, setSelected] = useState<SandboxMessageItem | null>(null);
+  const [selectedId, setSelectedId] = useState<string>("");
   const [viewMode, setViewMode] = useState<"desktop" | "mobile" | "text" | "raw">("desktop");
   const [filterTo, setFilterTo] = useState("");
+  const [searchQ, setSearchQ] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const selected = messages.find((m) => m.id === selectedId) ?? messages[0] ?? null;
 
   const load = useCallback(async () => {
     setErr(null);
     try {
-      const res = await fetchSandboxMessages(apiKey, filterTo);
+      const res = await fetchSandboxMessages(apiKey, filterTo, searchQ);
       const list = res.items ?? [];
       setMessages(list);
-      if (list.length > 0 && (!selected || !list.some((m) => m.id === selected.id))) {
-        setSelected(list[0]);
-      } else if (list.length === 0) {
-        setSelected(null);
-      }
+      setSelectedId((prev) => (list.some((m) => m.id === prev) ? prev : list[0]?.id ?? ""));
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to load Virtual Sandbox Inbox");
     }
-  }, [apiKey, filterTo, selected]);
+  }, [apiKey, filterTo, searchQ]);
 
   useEffect(() => {
     void load();
@@ -95,13 +97,18 @@ export function SandboxInboxTab({
           <button
             type="button"
             onClick={async () => {
-              await clearSandboxInbox(apiKey);
-              setNotice("Cleared Virtual Sandbox Inbox.");
-              await load();
+              setErr(null);
+              try {
+                await clearSandboxInbox(apiKey);
+                setNotice(t("Cleared Virtual Sandbox Inbox.", "Kotak Masuk Sandbox dibersihkan."));
+                await load();
+              } catch (ex) {
+                setErr(ex instanceof Error ? ex.message : "Failed to clear sandbox");
+              }
             }}
             className="rounded-lg border border-rose-500/40 px-3 py-1.5 text-rose-300 hover:bg-rose-500/10"
           >
-            Clear Inbox
+            {t("Clear Inbox", "Bersihkan Inbox")}
           </button>
         </div>
       </div>
@@ -115,7 +122,13 @@ export function SandboxInboxTab({
           <input
             value={filterTo}
             onChange={(e) => setFilterTo(e.target.value)}
-            placeholder="Filter by recipient (CI/CD query)..."
+            placeholder={t("Filter by recipient (to=)...", "Filter penerima (to=)...")}
+            className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100"
+          />
+          <input
+            value={searchQ}
+            onChange={(e) => setSearchQ(e.target.value)}
+            placeholder={t("Search subject/body (q=)...", "Cari subjek/isi (q=)...")}
             className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-100"
           />
           <div className="max-h-[480px] space-y-1.5 overflow-y-auto">
@@ -123,7 +136,7 @@ export function SandboxInboxTab({
               <button
                 key={m.id}
                 type="button"
-                onClick={() => setSelected(m)}
+                onClick={() => setSelectedId(m.id)}
                 className={`w-full rounded-lg border p-3 text-left text-xs transition ${
                   selected?.id === m.id
                     ? "border-emerald-500 bg-emerald-500/10"
@@ -167,12 +180,17 @@ export function SandboxInboxTab({
                 <button
                   type="button"
                   onClick={async () => {
-                    await deleteSandboxMessage(apiKey, selected.id);
-                    await load();
+                    setErr(null);
+                    try {
+                      await deleteSandboxMessage(apiKey, selected.id);
+                      await load();
+                    } catch (ex) {
+                      setErr(ex instanceof Error ? ex.message : "Delete failed");
+                    }
                   }}
                   className="rounded border border-zinc-700 px-2.5 py-1 text-xs text-zinc-400 hover:text-rose-300"
                 >
-                  Delete
+                  {t("Delete", "Hapus")}
                 </button>
               </div>
 
@@ -210,12 +228,12 @@ export function SandboxInboxTab({
               </div>
 
               {(viewMode === "desktop" || viewMode === "mobile") && (
-                <div className="flex justify-center rounded-xl border border-zinc-800 bg-zinc-950 p-4">
+                <div className="flex justify-center overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-950 p-4">
                   <iframe
                     title="Sandbox HTML Preview"
                     sandbox=""
-                    srcDoc={selected.html_body || `<pre>${selected.text_body}</pre>`}
-                    className={`h-80 rounded bg-white transition-all ${viewMode === "mobile" ? "w-[375px]" : "w-full"}`}
+                    srcDoc={buildSafePreviewSrcDoc(selected.html_body, selected.text_body)}
+                    className={`h-80 max-w-full rounded bg-white transition-all ${viewMode === "mobile" ? "w-[375px]" : "w-full"}`}
                   />
                 </div>
               )}

@@ -36,11 +36,11 @@ export function KillSwitchFlagsPanel({
   const [flagName, setFlagName] = useState("AI Send-Time Optimization");
   const [flagTicket, setFlagTicket] = useState("OPS-410");
   const [flagGlobal, setFlagGlobal] = useState(false);
-  const [flagWorkspaces, setFlagWorkspaces] = useState("ws_demo_01");
+  const [flagWorkspaces, setFlagWorkspaces] = useState("ws_dev_default");
   const [evalRes, setEvalRes] = useState<string | null>(null);
 
   // Quota Override Form
-  const [qWs, setQWs] = useState("ws_demo_01");
+  const [qWs, setQWs] = useState("ws_dev_default");
   const [qDaily, setQDaily] = useState(250000);
   const [qBurst, setQBurst] = useState(200);
   const [qTicket, setQTicket] = useState("ENT-2026-12");
@@ -273,8 +273,14 @@ export function KillSwitchFlagsPanel({
                   <button
                     type="button"
                     onClick={async () => {
-                      const r = await evaluateFeatureFlag(token, f.key, "ws_demo_01");
-                      setEvalRes(`${r.key} @ ws_demo_01 → ${r.enabled ? "ENABLED" : "DISABLED"} (${r.reason})`);
+                      setErr(null);
+                      try {
+                        const targetWs = flagWorkspaces.split(",")[0]?.trim() || "ws_dev_default";
+                        const r = await evaluateFeatureFlag(token, f.key, targetWs);
+                        setEvalRes(`${r.key} @ ${targetWs} → ${r.enabled ? "ENABLED" : "DISABLED"} (${r.reason})`);
+                      } catch (ex) {
+                        setErr(ex instanceof Error ? ex.message : "Flag evaluation failed");
+                      }
                     }}
                     className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
                   >

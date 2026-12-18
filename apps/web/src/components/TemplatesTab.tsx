@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { buildSafePreviewSrcDoc } from "@/lib/httpClient";
 import {
   addTemplateVersion,
   createStudioTemplate,
@@ -301,12 +302,12 @@ export function TemplatesTab({ apiKey }: { apiKey: string }) {
               <div className="mb-2 rounded bg-zinc-950 px-3 py-1.5 font-mono text-xs text-zinc-200">
                 Subject: {liveSubject}
               </div>
-              <div className="flex justify-center rounded-lg border border-zinc-800 bg-zinc-950 p-3">
+              <div className="flex justify-center overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3">
                 <iframe
                   title="Template Live Preview"
                   sandbox=""
-                  srcDoc={liveHTML}
-                  className={`h-60 rounded bg-white transition-all ${viewport === "mobile" ? "w-[360px]" : "w-full"}`}
+                  srcDoc={buildSafePreviewSrcDoc(liveHTML, editText)}
+                  className={`h-60 max-w-full rounded bg-white transition-all ${viewport === "mobile" ? "w-[360px]" : "w-full"}`}
                 />
               </div>
             </div>

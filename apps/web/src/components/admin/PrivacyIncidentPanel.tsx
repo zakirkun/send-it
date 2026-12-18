@@ -36,18 +36,18 @@ export function PrivacyIncidentPanel({
   // Breach Form
   const [brTitle, setBrTitle] = useState("Unauthorized Webhook Log Export");
   const [brSev, setBrSev] = useState("critical");
-  const [brWs, setBrWs] = useState("ws_demo_01");
+  const [brWs, setBrWs] = useState("ws_dev_default");
   const [brSummary, setBrSummary] = useState("Detected unauthorized read on temporary webhook debug archive.");
   const [brMitigation, setBrMitigation] = useState("Revoked credentials, purged archive, enabled strict IP allowlist.");
 
   // DSAR Form
-  const [dsarWs, setDsarWs] = useState("ws_demo_01");
+  const [dsarWs, setDsarWs] = useState("ws_dev_default");
   const [dsarEmail, setDsarEmail] = useState("budi@jakarta.co.id");
   const [dsarType, setDsarType] = useState("erasure");
   const [dsarRegime, setDsarRegime] = useState("UU_PDP");
 
   // Legal Hold Form
-  const [holdWs, setHoldWs] = useState("ws_demo_01");
+  const [holdWs, setHoldWs] = useState("ws_dev_default");
   const [holdAuth, setHoldAuth] = useState("PSE Komdigi");
   const [holdRef, setHoldRef] = useState("KOMDIGI-2026-991");
   const [holdReason, setHoldReason] = useState("Preservation order pending cybercrime investigation");

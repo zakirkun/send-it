@@ -203,9 +203,14 @@ export function StreamsActivityTab({ apiKey }: { apiKey: string }) {
                     <button
                       type="button"
                       onClick={async () => {
-                        await dispatchScheduledEmailNow(apiKey, s.id);
-                        setNotice(`Dispatched scheduled email ${s.id} now.`);
-                        await load();
+                        setErr(null);
+                        try {
+                          await dispatchScheduledEmailNow(apiKey, s.id);
+                          setNotice(`Dispatched scheduled email ${s.id} now.`);
+                          await load();
+                        } catch (ex) {
+                          setErr(ex instanceof Error ? ex.message : "Dispatch failed");
+                        }
                       }}
                       className="rounded border border-emerald-500/40 px-2 py-0.5 text-emerald-300"
                     >
@@ -214,9 +219,14 @@ export function StreamsActivityTab({ apiKey }: { apiKey: string }) {
                     <button
                       type="button"
                       onClick={async () => {
-                        await cancelScheduledEmail(apiKey, s.id);
-                        setNotice(`Cancelled scheduled email ${s.id}.`);
-                        await load();
+                        setErr(null);
+                        try {
+                          await cancelScheduledEmail(apiKey, s.id);
+                          setNotice(`Cancelled scheduled email ${s.id}.`);
+                          await load();
+                        } catch (ex) {
+                          setErr(ex instanceof Error ? ex.message : "Cancel failed");
+                        }
                       }}
                       className="rounded border border-rose-500/40 px-2 py-0.5 text-rose-300"
                     >

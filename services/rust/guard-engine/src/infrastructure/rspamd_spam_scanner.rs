@@ -167,6 +167,8 @@ impl RspamdSpamScanner {
         for shortener in URL_SHORTENERS {
             if combined_body.contains(&format!("http://{}", shortener))
                 || combined_body.contains(&format!("https://{}", shortener))
+                || combined_body.contains(&format!("http://www.{}", shortener))
+                || combined_body.contains(&format!("https://www.{}", shortener))
             {
                 score += 2.5;
                 symbols.push(GuardSymbol {
@@ -198,16 +200,22 @@ impl RspamdSpamScanner {
             }
         }
 
-        if html_lower.contains("font-size:0")
-            || html_lower.contains("font-size: 0")
-            || html_lower.contains("display:none")
+        let compact_html: String = html_lower
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        if compact_html.contains("font-size:0")
+            || compact_html.contains("display:none")
+            || compact_html.contains("visibility:hidden")
+            || compact_html.contains("opacity:0;")
+            || compact_html.contains("opacity:0\"")
         {
             score += 2.0;
             symbols.push(GuardSymbol {
                 layer: "L3_spam".to_string(),
                 name: "HTML_HIDDEN_TEXT".to_string(),
                 score: 2.0,
-                fix: "Remove hidden zero-size or display:none text blocks used by spam obfuscators."
+                fix: "Remove hidden zero-size, display:none, visibility:hidden, or zero-opacity text blocks used by spam obfuscators."
                     .to_string(),
             });
         }

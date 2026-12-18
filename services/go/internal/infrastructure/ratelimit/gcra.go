@@ -71,13 +71,16 @@ func (l *GCRALimiter) Allow(workspaceID, trustTier string, cost int) Decision {
 	}
 
 	tat := st.tat
+	idleBucket := !tat.After(now)
 	if tat.Before(now) {
 		tat = now
 	}
 	newTAT := tat.Add(costDuration)
 	allowAt := newTAT.Add(-burstTolerance)
 
-	if allowAt.After(now) {
+	// Allow an idle bucket to accept a single multi-recipient request up to the per-minute limit
+	// (recording the full TAT debt so subsequent requests wait out the emission window cleanly, S4-18).
+	if allowAt.After(now) && !(idleBucket && cost <= limit) {
 		retryAfter := int64(allowAt.Sub(now).Seconds()) + 1
 		return Decision{
 			Allowed:       false,

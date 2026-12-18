@@ -53,6 +53,7 @@ func (s *Server) registerAdminGovernanceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /v1/admin/guard-studio/rules/{id}", s.handleAdminDeleteGuardRule)
 	mux.HandleFunc("POST /v1/admin/suppressions", s.handleAdminAddGlobalSuppression)
 	mux.HandleFunc("DELETE /v1/admin/suppressions", s.handleAdminDelistGlobalSuppression)
+	mux.HandleFunc("POST /v1/admin/suppressions/delist", s.handleAdminDelistGlobalSuppression)
 }
 
 func (s *Server) handleAdminListApprovals(w http.ResponseWriter, r *http.Request) {

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { IS_DEV_AUTH_ENABLED } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import {
   CustomerUserProfile,
   fetchOnboarding,
@@ -19,15 +20,22 @@ import {
 
 export function TeamOnboardingTab({
   apiKey,
+  currentUser: externalUser,
   onSessionTokenChange,
+  onLogout,
 }: {
   apiKey: string;
+  currentUser?: CustomerUserProfile | null;
   onSessionTokenChange: (token: string, user: CustomerUserProfile | null) => void;
+  onLogout?: () => void;
 }) {
+  const { t } = useI18n();
   const [onboarding, setOnboarding] = useState<OnboardingChecklist | null>(null);
   const [members, setMembers] = useState<TeamMemberItem[]>([]);
   const [roleScopes, setRoleScopes] = useState<Record<string, string[]>>({});
-  const [currentUser, setCurrentUser] = useState<CustomerUserProfile | null>(null);
+  const [localUser, setLocalUser] = useState<CustomerUserProfile | null>(externalUser ?? null);
+  const currentUser = externalUser !== undefined ? externalUser : localUser;
+  const setCurrentUser = setLocalUser;
 
   // Login / Register state
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
@@ -196,13 +204,24 @@ export function TeamOnboardingTab({
 
           {currentUser && (
             <div className="mt-4 space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px]">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-emerald-300">
-                  Active Session: {currentUser.email} ({currentUser.role})
+                  {t("Active Session:", "Sesi Aktif:")} {currentUser.email} ({currentUser.role})
                 </span>
-                <span className={currentUser.mfa_enabled ? "text-emerald-400" : "text-amber-300"}>
-                  MFA: {currentUser.mfa_enabled ? "ACTIVE" : "OFF"}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className={currentUser.mfa_enabled ? "text-emerald-400" : "text-amber-300"}>
+                    MFA: {currentUser.mfa_enabled ? t("ACTIVE", "AKTIF") : t("OFF", "NONAKTIF")}
+                  </span>
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={onLogout}
+                      className="rounded border border-rose-500/40 px-2 py-0.5 text-rose-300 hover:bg-rose-500/10"
+                    >
+                      {t("Sign Out", "Keluar")}
+                    </button>
+                  )}
+                </div>
               </div>
               {!currentUser.mfa_enabled && !mfaSetup && (
                 <button

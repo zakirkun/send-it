@@ -27,7 +27,7 @@ export function MtaFleetPanel({
   const [showLuaJson, setShowLuaJson] = useState(false);
 
   // Provision Dedicated IP Form
-  const [wsId, setWsId] = useState("ws_demo_01");
+  const [wsId, setWsId] = useState("ws_dev_default");
   const [ipAddr, setIpAddr] = useState("203.0.113.45");
   const [ptrHost, setPtrHost] = useState("mta-ded01.send-it.io");
   const [autoOverflow, setAutoOverflow] = useState(true);

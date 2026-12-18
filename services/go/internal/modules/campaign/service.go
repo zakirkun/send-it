@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"html"
 	"strings"
 	"sync"
 	"time"
@@ -247,12 +248,23 @@ func (m *Manager) IncrementEngagement(campaignID, metric string) {
 	}
 }
 
-// RenderVariables replaces {{key}} tokens cleanly in subject, HTML, and plain text.
+// RenderVariables replaces {{key}} tokens cleanly in plain text and subjects.
 func RenderVariables(input string, vars map[string]string) string {
 	out := input
 	for k, v := range vars {
 		out = strings.ReplaceAll(out, "{{"+k+"}}", v)
 		out = strings.ReplaceAll(out, "{{ "+k+" }}", v)
+	}
+	return out
+}
+
+// RenderVariablesHTML replaces {{key}} tokens in HTML bodies with HTML-escaped values to prevent XSS (S4-15).
+func RenderVariablesHTML(input string, vars map[string]string) string {
+	out := input
+	for k, v := range vars {
+		esc := html.EscapeString(v)
+		out = strings.ReplaceAll(out, "{{"+k+"}}", esc)
+		out = strings.ReplaceAll(out, "{{ "+k+" }}", esc)
 	}
 	return out
 }

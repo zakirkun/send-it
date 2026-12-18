@@ -33,10 +33,13 @@ type SendEmailRequest struct {
 	Options         SendEmailOptionsRequest  `json:"options"`
 }
 
-// Validate checks required fields for single-email dispatch.
+// Validate checks required fields and recipient limits for single-email dispatch.
 func (r SendEmailRequest) Validate() error {
 	if strings.TrimSpace(r.From) == "" || len(r.To) == 0 || (strings.TrimSpace(r.Subject) == "" && strings.TrimSpace(r.TemplateID) == "") {
 		return errors.New("Fields 'from', 'to', and either 'subject' or 'template_id' are required.")
+	}
+	if len(r.To) > 100 {
+		return errors.New("Maximum 100 recipients per email request.")
 	}
 	return nil
 }

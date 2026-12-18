@@ -37,11 +37,22 @@ func (m *Manager) ConfigureABTest(workspaceID, campaignID, metric string, varA, 
 	}
 	varA.Label = "A"
 	varB.Label = "B"
-	if varA.SplitPct <= 0 {
+	if varA.SplitPct <= 0 && varB.SplitPct <= 0 {
 		varA.SplitPct = 50
-	}
-	if varB.SplitPct <= 0 {
+		varB.SplitPct = 50
+	} else if varB.SplitPct <= 0 {
+		if varA.SplitPct >= 100 {
+			return ABTestConfig{}, errors.New("variant split percentage must be between 1 and 99")
+		}
 		varB.SplitPct = 100 - varA.SplitPct
+	} else if varA.SplitPct <= 0 {
+		if varB.SplitPct >= 100 {
+			return ABTestConfig{}, errors.New("variant split percentage must be between 1 and 99")
+		}
+		varA.SplitPct = 100 - varB.SplitPct
+	}
+	if varA.SplitPct < 1 || varA.SplitPct > 99 || varB.SplitPct < 1 || varB.SplitPct > 99 || varA.SplitPct+varB.SplitPct != 100 {
+		return ABTestConfig{}, errors.New("Variant A and Variant B split percentages must each be 1..99 and sum to 100")
 	}
 	cfg := &ABTestConfig{
 		Enabled:  true,

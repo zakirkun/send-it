@@ -3,22 +3,29 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AuditEntry,
+  AutomationRunItem,
   AutomationWorkflow,
   configureSSO,
   CoreTaxEFaktur,
   createAutomation,
   fetchAuditLogs,
+  fetchEnterpriseSSO,
   fetchResidency,
   generateEFaktur,
+  listAutomationRuns,
   listAutomations,
   registerBYOIP,
   ResidencyConfig,
   triggerAutomationEvent,
   updateResidency,
+  verifyEnterpriseAuditLogs,
 } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 
 export function EnterpriseTab({ apiKey }: { apiKey: string }) {
+  const { t } = useI18n();
   const [workflows, setWorkflows] = useState<AutomationWorkflow[]>([]);
+  const [runs, setRuns] = useState<AutomationRunItem[]>([]);
   const [audits, setAudits] = useState<AuditEntry[]>([]);
   const [chainValid, setChainValid] = useState(true);
   const [residency, setResidency] = useState<ResidencyConfig | null>(null);
@@ -45,15 +52,23 @@ export function EnterpriseTab({ apiKey }: { apiKey: string }) {
 
   const load = useCallback(async () => {
     try {
-      const [wfRes, audRes, resCfg] = await Promise.all([
+      const [wfRes, runRes, audRes, resCfg, ssoRes] = await Promise.all([
         listAutomations(apiKey),
+        listAutomationRuns(apiKey).catch(() => ({ count: 0, items: [] })),
         fetchAuditLogs(apiKey),
         fetchResidency(apiKey),
+        fetchEnterpriseSSO(apiKey).catch(() => ({ configured: false })),
       ]);
       setWorkflows(wfRes.items ?? []);
+      setRuns(runRes.items ?? []);
       setAudits(audRes.items ?? []);
       setChainValid(audRes.chain_valid);
       setResidency(resCfg);
+      if ("sso" in ssoRes && ssoRes.configured && ssoRes.sso) {
+        setSsoProvider(ssoRes.sso.provider || "okta");
+        setSsoEntity(ssoRes.sso.entity_id || "");
+        setSsoUrl(ssoRes.sso.sso_url || "");
+      }
       setErr(null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to load enterprise state");
@@ -174,12 +189,36 @@ export function EnterpriseTab({ apiKey }: { apiKey: string }) {
             <div key={wf.id} className="flex flex-wrap justify-between rounded bg-zinc-950 px-3 py-2">
               <span>
                 <strong className="font-sans text-zinc-100">{wf.name}</strong> · trigger:{" "}
-                <span className="text-emerald-400">{wf.trigger_event}</span> ({wf.steps.length} steps)
+                <span className="text-emerald-400">{wf.trigger_event}</span> ({(wf.steps ?? []).length} steps)
               </span>
               <span className="text-zinc-400">Runs: {wf.run_count}</span>
             </div>
           ))}
         </div>
+        {runs.length > 0 && (
+          <div className="mt-4 space-y-1.5 border-t border-zinc-800 pt-3 font-mono text-[11px]">
+            <div className="text-zinc-400">
+              {t("Recent Automation Runs", "Riwayat Eksekusi Otomasi")} ({runs.length})
+            </div>
+            {runs.slice(0, 5).map((run) => (
+              <div key={run.id} className="rounded bg-zinc-950 px-3 py-2 text-zinc-300">
+                <div className="flex flex-wrap justify-between gap-2">
+                  <span>
+                    <strong className="text-emerald-300">{run.workflow_name}</strong> → {run.recipient}
+                  </span>
+                  <span className="text-zinc-500">{run.trigger_event}</span>
+                </div>
+                <div className="mt-1 flex flex-wrap gap-1.5 text-[10px]">
+                  {(run.steps ?? []).map((st) => (
+                    <span key={`${run.id}-${st.step_order}`} className="rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-400">
+                      #{st.step_order} {st.type}: {st.status}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -236,8 +275,14 @@ export function EnterpriseTab({ apiKey }: { apiKey: string }) {
                     key={reg}
                     type="button"
                     onClick={async () => {
-                      await updateResidency(apiKey, reg, true);
-                      await load();
+                      setErr(null);
+                      try {
+                        await updateResidency(apiKey, reg, true);
+                        setNotice(`Updated primary data residency to ${reg}.`);
+                        await load();
+                      } catch (ex) {
+                        setErr(ex instanceof Error ? ex.message : "Failed to update residency");
+                      }
                     }}
                     className={`rounded border px-2.5 py-1 ${
                       residency.primary_region === reg
@@ -264,14 +309,30 @@ export function EnterpriseTab({ apiKey }: { apiKey: string }) {
                 <button
                   type="button"
                   onClick={async () => {
-                    await registerBYOIP(apiKey, byoipCIDR, byoipASN, residency.primary_region);
-                    await load();
+                    setErr(null);
+                    try {
+                      await registerBYOIP(apiKey, byoipCIDR, byoipASN, residency.primary_region);
+                      setNotice(`Registered BYOIP prefix ${byoipCIDR} (AS${byoipASN}).`);
+                      await load();
+                    } catch (ex) {
+                      setErr(ex instanceof Error ? ex.message : "Failed to register BYOIP prefix");
+                    }
                   }}
                   className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs text-emerald-300"
                 >
                   Add BYOIP
                 </button>
               </div>
+              {(residency.byoip_prefixes ?? []).length > 0 && (
+                <div className="mt-2.5 space-y-1 font-mono text-[11px]">
+                  {(residency.byoip_prefixes ?? []).map((p) => (
+                    <div key={p.id} className="flex justify-between rounded bg-zinc-950 px-2.5 py-1.5 text-zinc-300">
+                      <span>{p.cidr} (AS{p.asn}) · {p.region}</span>
+                      <span className="text-amber-300">{p.rpki_status}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -305,9 +366,14 @@ export function EnterpriseTab({ apiKey }: { apiKey: string }) {
             <button
               type="button"
               onClick={async () => {
-                const res = await generateEFaktur(apiKey, npwp, buyerName, hargaIDR);
-                setEfaktur(res);
-                await load();
+                setErr(null);
+                try {
+                  const res = await generateEFaktur(apiKey, npwp, buyerName, hargaIDR);
+                  setEfaktur(res);
+                  await load();
+                } catch (ex) {
+                  setErr(ex instanceof Error ? ex.message : "Failed to generate e-Faktur");
+                }
               }}
               className="rounded-lg bg-emerald-500 px-3.5 py-1.5 font-medium text-zinc-950 hover:bg-emerald-400"
             >
@@ -337,17 +403,39 @@ export function EnterpriseTab({ apiKey }: { apiKey: string }) {
 
       {/* Immutable SHA-256 Hash-Chained Audit Log */}
       <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold uppercase tracking-wider text-zinc-300">
             ISO 27001 / SOC 2 Tamper-Evident Audit Chain ({audits.length} entries)
           </h3>
-          <span
-            className={`rounded px-2.5 py-1 font-mono text-xs ${
-              chainValid ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/15 text-rose-300"
-            }`}
-          >
-            SHA-256 CHAIN: {chainValid ? "VERIFIED INTACT" : "TAMPER DETECTED"}
-          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                setErr(null);
+                try {
+                  const v = await verifyEnterpriseAuditLogs(apiKey);
+                  setChainValid(v.valid);
+                  setNotice(
+                    v.valid
+                      ? `Cryptographic SHA-256 verification passed across ${v.entries} entries.`
+                      : "WARNING: Audit chain integrity mismatch detected!"
+                  );
+                } catch (ex) {
+                  setErr(ex instanceof Error ? ex.message : "Verification failed");
+                }
+              }}
+              className="rounded border border-sky-500/40 px-2.5 py-1 font-mono text-xs text-sky-300 hover:bg-sky-500/10"
+            >
+              {t("Verify SHA-256 Chain", "Verifikasi Rantai SHA-256")}
+            </button>
+            <span
+              className={`rounded px-2.5 py-1 font-mono text-xs ${
+                chainValid ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/15 text-rose-300"
+              }`}
+            >
+              SHA-256 CHAIN: {chainValid ? "VERIFIED INTACT" : "TAMPER DETECTED"}
+            </span>
+          </div>
         </div>
         {audits.length === 0 ? (
           <p className="text-xs text-zinc-500">No enterprise audit events recorded yet.</p>

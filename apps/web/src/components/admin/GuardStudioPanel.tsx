@@ -40,7 +40,7 @@ export function GuardStudioPanel({
   const [ruleBoost, setRuleBoost] = useState(3.5);
 
   // Add Suppression Form
-  const [supWs, setSupWs] = useState("ws_demo_01");
+  const [supWs, setSupWs] = useState("ws_dev_default");
   const [supEmail, setSupEmail] = useState("trap@honeypot.example");
   const [supReason, setSupReason] = useState("spam_trap");
   const [delistNote, setDelistNote] = useState("Customer verified mailbox restored per support ticket");
@@ -382,8 +382,9 @@ export function GuardStudioPanel({
                 </div>
                 <button
                   type="button"
+                  disabled={s.reason === "spam_trap"}
                   onClick={() => void onDelist(s)}
-                  className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:border-rose-500/40 hover:text-rose-300"
+                  className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:border-rose-500/40 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {s.reason === "spam_trap" ? "Locked Trap" : "Delist (MFA)"}
                 </button>

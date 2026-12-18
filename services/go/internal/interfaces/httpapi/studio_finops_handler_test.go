@@ -54,6 +54,13 @@ func TestStudioFinOpsVisualBuilderSTOBillingSIEMAndMCP(t *testing.T) {
 		t.Fatalf("expected 200 spend cap saved")
 	}
 
+	reqSub := httptest.NewRequest(http.MethodPost, "/v1/billing/subscription",
+		bytes.NewBufferString(`{"plan_code":"growth","currency":"IDR","gateway":"midtrans"}`))
+	reqSub.Header.Set("Authorization", authKey)
+	if recSub := httptest.NewRecorder(); func() int { h.ServeHTTP(recSub, reqSub); return recSub.Code }() != http.StatusOK {
+		t.Fatalf("expected 200 growth IDR subscription before self-serve e-Faktur")
+	}
+
 	reqEF := httptest.NewRequest(http.MethodPost, "/v1/billing/self-serve/efaktur", nil)
 	reqEF.Header.Set("Authorization", authKey)
 	recEF := httptest.NewRecorder()

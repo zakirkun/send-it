@@ -284,10 +284,16 @@ func (m *Manager) RegisterBYOIP(workspaceID, cidr string, asn int, region string
 func GenerateCoreTaxEFaktur(invoiceNumber, npwp16, buyerName string, hargaJualIDR int64) (CoreTaxEFaktur, error) {
 	digits := strings.NewReplacer(".", "", "-", "", " ", "").Replace(strings.TrimSpace(npwp16))
 	if len(digits) != 15 && len(digits) != 16 {
-		return CoreTaxEFaktur{}, errors.New("buyer_npwp must be 15 or 16 digits")
+		return CoreTaxEFaktur{}, errors.New("buyer_npwp must be 15 or 16 ASCII digits")
 	}
-	if strings.TrimSpace(buyerName) == "" || hargaJualIDR < 0 {
-		return CoreTaxEFaktur{}, errors.New("buyer_name and non-negative harga_jual_idr are required")
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return CoreTaxEFaktur{}, errors.New("buyer_npwp must contain only ASCII digits 0-9")
+		}
+	}
+	buyerClean := strings.TrimSpace(buyerName)
+	if buyerClean == "" || hargaJualIDR <= 0 {
+		return CoreTaxEFaktur{}, errors.New("buyer_name and positive harga_jual_idr are required")
 	}
 	if invoiceNumber == "" {
 		invoiceNumber = "INV-" + time.Now().UTC().Format("20060102-150405")
@@ -296,13 +302,21 @@ func GenerateCoreTaxEFaktur(invoiceNumber, npwp16, buyerName string, hargaJualID
 	ppn := int64(math.Round(float64(dppNilaiLain) * 0.12))
 	grandTotal := hargaJualIDR + ppn
 
+	safeBuyer := strings.NewReplacer(",", " ", "\r", " ", "\n", " ").Replace(buyerClean)
+	if safeBuyer != "" && strings.ContainsRune("=+-@\t", rune(safeBuyer[0])) {
+		safeBuyer = "'" + safeBuyer
+	}
+	safeInv := strings.NewReplacer(",", " ", "\r", " ", "\n", " ").Replace(invoiceNumber)
+	if safeInv != "" && strings.ContainsRune("=+-@\t", rune(safeInv[0])) {
+		safeInv = "'" + safeInv
+	}
 	csvRow := fmt.Sprintf("FK,04,0,%s,%s,%s,%d,%d,%d",
-		invoiceNumber, digits, strings.ReplaceAll(buyerName, ",", " "), hargaJualIDR, dppNilaiLain, ppn)
+		safeInv, digits, safeBuyer, hargaJualIDR, dppNilaiLain, ppn)
 
 	return CoreTaxEFaktur{
 		InvoiceNumber:   invoiceNumber,
 		BuyerNPWP16:     digits,
-		BuyerName:       buyerName,
+		BuyerName:       buyerClean,
 		KodeTransaksi:   "04",
 		HargaJualIDR:    hargaJualIDR,
 		DPPNilaiLainIDR: dppNilaiLain,

@@ -13,6 +13,7 @@ import {
   WorkspaceAlertDelivery,
   WorkspaceAlertRule,
 } from "@/lib/engagementDeliverabilityApi";
+import { useI18n } from "@/lib/i18n";
 
 type SDKLang = "curl" | "typescript" | "go" | "python" | "php" | "smtp";
 
@@ -23,6 +24,7 @@ export function CoachAlertsSdkTab({
   apiKey: string;
   onJumpTab: (tab: string) => void;
 }) {
+  const { lang, t } = useI18n();
   const [coach, setCoach] = useState<HealthCoachReport | null>(null);
   const [rules, setRules] = useState<WorkspaceAlertRule[]>([]);
   const [deliveries, setDeliveries] = useState<WorkspaceAlertDelivery[]>([]);
@@ -84,37 +86,43 @@ export function CoachAlertsSdkTab({
     "variables": { "name": "Budi", "otp_code": "492810", "expires_minutes": "5" }
   }'`;
       case "typescript":
-        return `import { SendItClient } from "@send-it/sdk";
+        return `import { SendIt } from "@send-it/sdk";
 
-const sendit = new SendItClient({ apiKey: "${keyHint}", baseUrl: "${sdkBaseUrl}" });
+const sendit = new SendIt("${keyHint}", { baseUrl: "${sdkBaseUrl}" });
 
-const res = await fetch("${sdkBaseUrl}/v1/emails", {
-  method: "POST",
-  headers: {
-    Authorization: "Bearer ${keyHint}",
-    "Idempotency-Key": crypto.randomUUID(),
-    "Content-Type": "application/json",
-  },
-  body: JSON.stringify({
+const res = await sendit.emails.send(
+  {
     stream: "${sdkStream}",
     from: "Acme Security <no-reply@acme.co.id>",
     to: ["budi@gmail.com"],
     template_id: "${sdkTemplate}",
     locale: "${sdkLocale}",
     variables: { name: "Budi", otp_code: "492810", expires_minutes: "5" },
-  }),
-});
-console.log(await res.json());`;
+  },
+  { idempotencyKey: crypto.randomUUID() }
+);
+console.log(res.id, res.status);`;
       case "go":
-        return `payload := map[string]any{
-  "stream":      "${sdkStream}",
-  "from":        "Acme Security <no-reply@acme.co.id>",
-  "to":          []string{"budi@gmail.com"},
-  "template_id": "${sdkTemplate}",
-  "locale":      "${sdkLocale}",
-  "variables":   map[string]any{"name": "Budi", "otp_code": "492810"},
-}
-// POST ${sdkBaseUrl}/v1/emails with Authorization: Bearer ${keyHint}`;
+        return `package main
+
+import (
+\t"context"
+\t"fmt"
+\tsendit "github.com/send-it/sendit-go"
+)
+
+func main() {
+\tclient := sendit.NewClient("${keyHint}", sendit.WithBaseURL("${sdkBaseUrl}"))
+\tres, err := client.SendEmail(context.Background(), &sendit.SendEmailRequest{
+\t\tStream:     "${sdkStream}",
+\t\tFrom:       "Acme Security <no-reply@acme.co.id>",
+\t\tTo:         []string{"budi@gmail.com"},
+\t\tTemplateID: "${sdkTemplate}",
+\t\tLocale:     "${sdkLocale}",
+\t\tVariables:  map[string]any{"name": "Budi", "otp_code": "492810"},
+\t}, "otp-idem-001")
+\tfmt.Println(res, err)
+}`;
       case "python":
         return `import requests
 
@@ -214,17 +222,20 @@ const transporter = nodemailer.createTransport({
                     >
                       {a.severity} (+{a.impact_points} pts)
                     </span>
-                    <span className="font-semibold text-zinc-100">{a.title_en}</span>
+                    <span className="font-semibold text-zinc-100">
+                      {lang === "id" ? a.title_id || a.title_en : a.title_en}
+                    </span>
                   </div>
-                  <div className="mt-1 text-zinc-300">EN: {a.fix_step_en}</div>
-                  <div className="mt-0.5 text-zinc-400">ID: {a.fix_step_id}</div>
+                  <div className="mt-1 text-zinc-300">
+                    {lang === "id" ? a.fix_step_id || a.fix_step_en : a.fix_step_en}
+                  </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => onJumpTab(a.target_tab)}
                   className="shrink-0 rounded-lg border border-emerald-500/40 px-3 py-1.5 font-mono text-[11px] text-emerald-300 hover:bg-emerald-500/10"
                 >
-                  Fix Now →
+                  {t("Fix Now →", "Perbaiki Sekarang →")}
                 </button>
               </div>
             ))}
@@ -256,33 +267,48 @@ const transporter = nodemailer.createTransport({
                 <button
                   type="button"
                   onClick={async () => {
-                    const d = await dispatchTestWorkspaceAlert(apiKey, r.id);
-                    setNotice(`Dispatched test alert to ${d.channel} (${d.destination}): status=${d.status}.`);
-                    await load();
+                    setErr(null);
+                    try {
+                      const d = await dispatchTestWorkspaceAlert(apiKey, r.id);
+                      setNotice(`Dispatched test alert to ${d.channel} (${d.destination}): status=${d.status}.`);
+                      await load();
+                    } catch (ex) {
+                      setErr(ex instanceof Error ? ex.message : "Test alert failed");
+                    }
                   }}
                   className="rounded border border-sky-500/40 px-2.5 py-1 text-sky-300"
                 >
-                  Test Alert
+                  {t("Test Alert", "Uji Peringatan")}
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
-                    await updateWorkspaceAlert(apiKey, r.id, { enabled: !r.enabled });
-                    await load();
+                    setErr(null);
+                    try {
+                      await updateWorkspaceAlert(apiKey, r.id, { enabled: !r.enabled });
+                      await load();
+                    } catch (ex) {
+                      setErr(ex instanceof Error ? ex.message : "Toggle alert failed");
+                    }
                   }}
                   className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-300"
                 >
-                  {r.enabled ? "Disable" : "Enable"}
+                  {r.enabled ? t("Disable", "Nonaktifkan") : t("Enable", "Aktifkan")}
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
-                    await deleteWorkspaceAlert(apiKey, r.id);
-                    await load();
+                    setErr(null);
+                    try {
+                      await deleteWorkspaceAlert(apiKey, r.id);
+                      await load();
+                    } catch (ex) {
+                      setErr(ex instanceof Error ? ex.message : "Delete alert failed");
+                    }
                   }}
                   className="rounded border border-rose-500/40 px-2.5 py-1 text-rose-300"
                 >
-                  Delete
+                  {t("Delete", "Hapus")}
                 </button>
               </div>
             </div>
@@ -377,10 +403,14 @@ const transporter = nodemailer.createTransport({
             </select>
             <button
               type="button"
-              onClick={() => {
-                void navigator.clipboard.writeText(generatedSnippet);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1800);
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(generatedSnippet);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1800);
+                } catch {
+                  setErr("Clipboard blocked; select and copy the code snippet directly.");
+                }
               }}
               className="rounded bg-emerald-500 px-3 font-medium text-zinc-950"
             >

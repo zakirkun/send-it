@@ -125,8 +125,13 @@ export function WebhooksKeysTab({ apiKey }: { apiKey: string }) {
               <button
                 type="button"
                 onClick={async () => {
-                  await deleteWebhook(apiKey, ep.id);
-                  await load();
+                  setErr(null);
+                  try {
+                    await deleteWebhook(apiKey, ep.id);
+                    await load();
+                  } catch (ex) {
+                    setErr(ex instanceof Error ? ex.message : "Failed to delete webhook");
+                  }
                 }}
                 className="text-zinc-500 hover:text-rose-300"
               >
@@ -156,8 +161,13 @@ export function WebhooksKeysTab({ apiKey }: { apiKey: string }) {
                     <button
                       type="button"
                       onClick={async () => {
-                        await replayWebhookDelivery(apiKey, d.id);
-                        await load();
+                        setErr(null);
+                        try {
+                          await replayWebhookDelivery(apiKey, d.id);
+                          await load();
+                        } catch (ex) {
+                          setErr(ex instanceof Error ? ex.message : "Replay failed");
+                        }
                       }}
                       className="rounded border border-zinc-700 px-2 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
                     >
@@ -227,8 +237,13 @@ export function WebhooksKeysTab({ apiKey }: { apiKey: string }) {
                 <button
                   type="button"
                   onClick={async () => {
-                    await revokeAPIKey(apiKey, k.id);
-                    await load();
+                    setErr(null);
+                    try {
+                      await revokeAPIKey(apiKey, k.id);
+                      await load();
+                    } catch (ex) {
+                      setErr(ex instanceof Error ? ex.message : "Revoke failed");
+                    }
                   }}
                   className="text-zinc-500 hover:text-rose-300"
                 >

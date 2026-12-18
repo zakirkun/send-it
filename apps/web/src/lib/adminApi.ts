@@ -1,4 +1,5 @@
 import { AdminDomainStats, API_BASE, SendingDomain } from "@/lib/api";
+import { encodeSeg, HttpClientError, safeFetchJSON } from "@/lib/httpClient";
 
 export interface PermissionDef {
   code: string;
@@ -81,27 +82,21 @@ export class StepUpMFARequiredError extends Error {
 }
 
 async function adminReq<T>(path: string, token: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    cache: "no-store",
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    if (
-      res.status === 403 &&
-      (data?.error?.code === "step_up_mfa_required" ||
-        res.headers.get("X-Auth-Required-Action") === "STEP_UP_MFA")
-    ) {
-      throw new StepUpMFARequiredError(data?.error?.message ?? "Fresh Step-Up MFA required.");
+  try {
+    return await safeFetchJSON<T>(`${API_BASE}${path}`, {
+      ...init,
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    if (err instanceof HttpClientError && err.status === 403 && err.code === "step_up_mfa_required") {
+      throw new StepUpMFARequiredError(err.message || "Fresh Step-Up MFA required.");
     }
-    throw new Error(data?.error?.message ?? `HTTP ${res.status}`);
+    throw err;
   }
-  return data as T;
 }
 
 export const fetchDevTOTP = (email: string) =>
@@ -177,12 +172,12 @@ export const updateRBACRole = (
   roleId: string,
   payload: { name?: string; description?: string; permissions: string[] }
 ) =>
-  adminReq<DynamicRole>(`/v1/admin/rbac/roles/${roleId}`, token, {
+  adminReq<DynamicRole>(`/v1/admin/rbac/roles/${encodeSeg(roleId)}`, token, {
     method: "PUT",
     body: JSON.stringify(payload),
   });
 export const deleteRBACRole = (token: string, roleId: string) =>
-  adminReq<{ deleted: boolean }>(`/v1/admin/rbac/roles/${roleId}`, token, { method: "DELETE" });
+  adminReq<{ deleted: boolean }>(`/v1/admin/rbac/roles/${encodeSeg(roleId)}`, token, { method: "DELETE" });
 
 export const listAdminUsers = (token: string) =>
   adminReq<{ items: AdminUserProfile[] }>("/v1/admin/rbac/users", token);
@@ -206,7 +201,7 @@ export const updateAdminUser = (
   adminId: string,
   payload: { role_ids?: string[]; deny_permissions?: string[]; is_active?: boolean }
 ) =>
-  adminReq<AdminUserProfile>(`/v1/admin/rbac/users/${adminId}`, token, {
+  adminReq<AdminUserProfile>(`/v1/admin/rbac/users/${encodeSeg(adminId)}`, token, {
     method: "PUT",
     body: JSON.stringify(payload),
   });
@@ -215,18 +210,20 @@ export const updateAdminUser = (
 export const listAllAdminMenus = (token: string) =>
   adminReq<{ items: DynamicMenuItem[] }>("/v1/admin/menus", token);
 export const upsertAdminMenu = (token: string, item: Partial<DynamicMenuItem>) =>
-  adminReq<DynamicMenuItem>(item.id ? `/v1/admin/menus/${item.id}` : "/v1/admin/menus", token, {
+  adminReq<DynamicMenuItem>(item.id ? `/v1/admin/menus/${encodeSeg(item.id)}` : "/v1/admin/menus", token, {
     method: item.id ? "PUT" : "POST",
     body: JSON.stringify(item),
   });
 export const deleteAdminMenu = (token: string, id: string) =>
-  adminReq<{ deleted: boolean }>(`/v1/admin/menus/${id}`, token, { method: "DELETE" });
+  adminReq<{ deleted: boolean }>(`/v1/admin/menus/${encodeSeg(id)}`, token, { method: "DELETE" });
 
 // Security, Sessions, JIT Impersonation & Platform Audit
 export const listAdminSessions = (token: string) =>
   adminReq<{ items: AdminSession[] }>("/v1/admin/security/sessions", token);
 export const revokeAdminSession = (token: string, id: string) =>
-  adminReq<{ revoked: boolean }>(`/v1/admin/security/sessions/${id}`, token, { method: "DELETE" });
+  adminReq<{ revoked: boolean }>(`/v1/admin/security/sessions/${encodeSeg(id)}`, token, { method: "DELETE" });
+export const verifyAdminAuditLogs = (token: string) =>
+  adminReq<{ valid: boolean; entries: number; latest_hash?: string }>("/v1/admin/audit-logs/verify", token);
 export const getAdminSecurityPolicy = (token: string) =>
   adminReq<AdminSecurityPolicy>("/v1/admin/security/policy", token);
 export const updateAdminSecurityPolicy = (token: string, policy: AdminSecurityPolicy) =>
@@ -873,8 +870,8 @@ export const delistGlobalSuppression = (
   token: string,
   payload: { workspace_id: string; email: string; reason: string }
 ) =>
-  adminReq<{ delisted: boolean }>("/v1/admin/suppressions", token, {
-    method: "DELETE",
+  adminReq<{ delisted: boolean }>("/v1/admin/suppressions/delist", token, {
+    method: "POST",
     body: JSON.stringify(payload),
   });
 
@@ -1078,6 +1075,18 @@ export const upsertTrafficShaping = (token: string, rule: TrafficShapingRule) =>
   adminReq<{ rule: TrafficShapingRule; kumomta_lua: string }>("/v1/admin/queues/shaping", token, {
     method: "PUT",
     body: JSON.stringify(rule),
+  });
+
+export const ingestPostmasterMetric = (token: string, payload: Partial<PostmasterMetric>) =>
+  adminReq<PostmasterMetric>("/v1/admin/deliverability/postmaster", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const ingestSNDSMetric = (token: string, payload: Partial<SNDSMetric>) =>
+  adminReq<SNDSMetric>("/v1/admin/deliverability/snds", token, {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 
 export const fetchPrivacyOverview = (token: string) =>

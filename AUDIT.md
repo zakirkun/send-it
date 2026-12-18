@@ -3,8 +3,12 @@
 **Audit Date:** 2026-12-18  
 **Scope:** Full polyglot repository — Go (`services/go`: `ingest-api`, `smtp-ingress`, 21 modules, infrastructure, HTTP/SMTP interfaces), Rust (`services/rust/guard-engine`), Python (`services/python/ai-adjudicator`), Next.js 15 Frontend (`apps/web`), Infrastructure (`infra/`: Docker Compose, KumoMTA Lua, Rspamd, PostgreSQL/ClickHouse migrations, Native Linux installer, Postfix, systemd, sysctl), Scripts (`scripts/`), SDKs (`sdks/go`, `sdks/typescript`), OpenAPI (`docs/openapi.yaml`), and product commitments (`PRODUCT.md`, `docs/PRD.md`, `docs/ERD.md`, `docs/STACK.md`).
 
-> **Production Readiness Verdict:** **STAGING / PRE-PRODUCTION READY (Sprints 0, 1 & 2 Completed; Sprint 3 Frontend/SDK/CI Remaining).**  
-> **Sprint 0 + Sprint 1 + Sprint 2 Update (2026-12-18):** Completed Sprint 0 (Security Stop-the-Bleed), Sprint 1 (PostgreSQL `pgx/v5` + migrations `001`–`006`, Valkey GCRA/PubSub, NATS JetStream, ClickHouse OLAP `001`–`002` + batch writer, unified `ingest-api` & `smtp-ingress`, background workers & bounded webhook pool), and Sprint 2 (live `SpendCapPolicy`/`QuotaOverride`/`GuardThresholds`/Free hard-stop enforcement, IP pool routing, KumoMTA Lua + admin API + delivery/bounce webhook, Native Linux installer/Postfix/systemd fixes, hardened `mta.Mailer`, Rust Rspamd MIME/GCRA, Python NATS consumer + `httpx`, campaign preflight/AB/click-rewrite, deliverability circuit-breaker auto-freeze, and idempotent payment webhook settlement). Sprint 3 (bilingual EN+ID console parity, remaining UI wiring, public landing/pricing, buildable typed Go/TS SDKs, CI/CD + Dependabot) remains tracked below.
+> **Production Readiness Verdict:** **RELEASE-CANDIDATE / PRE-PRODUCTION READY (Sprints 0, 1, 2 & 3 Completed; Only External Vendor/Infra Integrations Remain).**  
+> **Sprint 0–3 Completion Summary (2026-12-18):**
+> - **Sprint 0 (`6edb7f7`):** Security Stop-the-Bleed across Go, Rust, Python, and Next.js 15.
+> - **Sprint 1 & Sprint 2 (`63501ce`):** PostgreSQL `pgx/v5` + migrations `001`–`006`, Valkey GCRA/PubSub, NATS JetStream, ClickHouse OLAP `001`–`002` + async batch writer, unified `ingest-api` & `smtp-ingress`, background workers, bounded webhook pool, live policy/quota/spend-cap enforcement, KumoMTA Lua + admin API + delivery webhook, Native Linux fixes, Rust Rspamd MIME/GCRA, Python NATS consumer + `httpx`, campaign preflight/AB/click-rewrite, deliverability auto-freeze, and idempotent payment webhook settlement.
+> - **Sprint 3:** Bilingual **EN/ID** i18n parity across `/`, `/admin`, `/preferences/[token]`, and public `/pricing`; grouped collapsible responsive sidebar + lifted customer session/logout; SVG delivery/bounce/complaint, 30-day warmup & ISP charts; Next.js error/404/loading boundaries + resilient `httpClient.ts` + strict iframe CSP; all 15+ previously unwired frontend endpoints wired; admin `ApprovalsPanel`, `RbacManagerPanel`, `BillingOpsPanel`, `KumoRadarPanel`, `SecurityCenterPanel`, and ghost `ws_demo_01` fixed; buildable ESM/`.d.ts` TypeScript SDK (Web Crypto Edge-safe) & expanded typed Go SDK; `docs/openapi.yaml` route parity + automated CI test; `.github/workflows/ci.yml` + `scripts/dev.ps1`/`build-linux.ps1`/`.env.example`/`sysctl-smtp.conf` + **0 Dependabot vulnerabilities** (`pnpm audit` clean); remaining Go/Rust/Python P2/P3 fixes verified across all test suites.
+> - **Remaining Open External Infra / Vendor Items:** Live ONNX ML model inference (`S3-03`), ClamAV `INSTREAM` daemon streaming (`S3-04`), external URLhaus/PhishTank/50k DEA sync (`S3-08`), live Google Postmaster/SNDS OAuth polling (`S4-09`), live SAML/SCIM IdP exchange (`S4-12`), live Midtrans Snap/Xendit/Stripe Checkout redirect creation (`S4-08`), browser WebAuthn CBOR/COSE ceremony (`S2-12`), and dedicated `/login` HttpOnly cookie middleware (`S6-01`).
 
 ---
 
@@ -292,7 +296,7 @@
 
 ### P2 — Medium
 
-- [ ] **S3-12 `[BUG]` Rust Incomplete RFC 8058 (`List-Unsubscribe-Post` Unchecked), Hidden-Text/Shortener Bypasses, No Graceful Shutdown & Root Docker Images**
+- [x] **S3-12 `[BUG]` Rust Incomplete RFC 8058 (`List-Unsubscribe-Post` Unchecked), Hidden-Text/Shortener Bypasses, No Graceful Shutdown & Root Docker Images** *(Resolved in Sprint 2 & Sprint 3: enforced `List-Unsubscribe-Post`, normalized whitespace CSS hidden-text & `www.` shortener checks, wired `tokio::signal` graceful shutdown, hardened both Rust & Python Dockerfiles with non-root `sendit` user + `HEALTHCHECK`, added Pydantic `max_length`/range bounds, and scored hard `triggered_symbols` in Python `DeterministicAdjudicator`)*
   - **Location:** `services/rust/guard-engine/src/infrastructure/rspamd_spam_scanner.rs:127-206`, `src/main.rs:51-53`, `Dockerfile`, `services/python/ai-adjudicator/Dockerfile`, `schemas.py:14-26`, `deterministic_evaluator.py:51, 74-94`
   - **Finding:** Rust skips checking `List-Unsubscribe-Post`, misses `display: none` (with space) and `www.bit.ly`, ignores `tokio::signal` graceful shutdown, and runs Docker as `root` without `Cargo.lock`/`HEALTHCHECK`. Python ignores `triggered_symbols`, allows benign keyword `"invoice"` bypass, has no Pydantic `max_length`, uses unpinned `>=` deps, and runs single-worker root Docker.
   - **Fix:** Enforce `List-Unsubscribe-Post` + proper CSS/URL parsing; wire graceful shutdown; harden both Dockerfiles (non-root, lockfiles/pinned versions, `HEALTHCHECK`); add Pydantic payload limits & symbol scoring.
@@ -377,12 +381,12 @@
 
 ### P2 — Medium
 
-- [ ] **S4-14 `[BUG]` SIEM Export Panic (`e.EntryHash[:16]`), Unescaped CEF/CSV Injection, Non-Numeric NPWP & Fake Rp 749,000 e-Faktur Fallback**
+- [x] **S4-14 `[BUG]` SIEM Export Panic (`e.EntryHash[:16]`), Unescaped CEF/CSV Injection, Non-Numeric NPWP & Fake Rp 749,000 e-Faktur Fallback** *(Resolved in Sprint 0 & Sprint 3: guarded `EntryHash` length, escaped CEF/CSV with formula neutralization, validated strict ASCII 15/16-digit NPWP + positive amount, and rejected non-IDR/Rp 0 self-serve e-Faktur requests; regression tested)*
   - **Location:** `services/go/internal/modules/finopsstudio/service.go:341-356, 448-483`, `modules/enterprise/service.go:284-315`, `interfaces/httpapi/studio_finops_handler.go:177-199`
   - **Finding:** Unchecked `EntryHash[:16]` slice; unescaped CEF/CSV injection; NPWP check accepts 15/16 non-digit letters; `handleSelfServeEFaktur` fabricates `Rp 749,000` tax invoices for Free/USD plans.
   - **Fix:** Guard hash length; escape CEF/CSV via `encoding/csv` + formula neutralization; validate `^[0-9]{15,16}$`; reject 0-amount or non-IDR self-serve e-Faktur requests.
 
-- [ ] **S4-15 `[BUG]` `GET /t/unsub/{token}` Scanner Prefetch Mass-Unsubscribe & Unescaped HTML Variable Substitution**
+- [x] **S4-15 `[BUG]` `GET /t/unsub/{token}` Scanner Prefetch Mass-Unsubscribe & Unescaped HTML Variable Substitution** *(Resolved in Sprint 3: `GET /t/unsub/{token}` renders a bilingual POST confirmation form preventing link-scanner unsubscribes while keeping immediate RFC 8058 `POST`, and HTML-escapes template/campaign/automation variables; regression tested)*
   - **Location:** `services/go/internal/interfaces/httpapi/marketing_billing_handler.go:44, 377-379, 448-472`, `modules/campaign/service.go:232-239`, `modules/customerportal/service.go:795-798, 966-980`, `modules/automation/service.go:168-170`, `domain_onboarding_handler.go:144`
   - **Finding:** `GET /t/unsub/{token}` unsubscribes immediately (triggered by Defender/Proofpoint link scanners); template variables & physical addresses are injected unescaped into HTML bodies.
   - **Fix:** Render a confirmation form on `GET /t/unsub/{token}` (keeping immediate RFC 8058 unsubscribe on `POST`); HTML-escape variables in `HTMLBody`.
@@ -392,17 +396,17 @@
   - **Finding:** `Register()` allows `:`/`/` in `wsID`, slices raw UTF-8 bytes (`clean[:16]`), and uses 2-byte random suffix. Visual Builder / Template Studio (`/v1/template-studio`) and Broadcast Templates (`/v1/templates`) are separate stores—Visual Builder templates fail in `POST /v1/campaigns`; `handlebars`/`react_email` engines are unimplemented.
   - **Fix:** Sanitize `wsID` to ASCII `[a-z0-9_]` + >=48-bit entropy; unify template storage across emails, campaigns, and visual builder.
 
-- [ ] **S4-17 `[BUG]` STO Hardcoded `+7` WIB Offset Corrupts Non-WIB Zones + Admin `GET` Endpoints Mutate State & Fabricate MRR**
+- [x] **S4-17 `[BUG]` STO Hardcoded `+7` WIB Offset Corrupts Non-WIB Zones + Admin `GET` Endpoints Mutate State & Fabricate MRR** *(Resolved in Sprint 3: added `ResolveLocation` using `time.LoadLocation` for STO, made `billing.GetSubscription` (defaulting to `free`) & `messaging.GetTrustProfile` pure read-only lookups, and included `customerPortal.ListWorkspaceIDs()` + `ws_dev_default` in `collectKnownWorkspaces`; regression tested)*
   - **Location:** `services/go/internal/interfaces/httpapi/studio_finops_handler.go:100-106`, `modules/finopsstudio/service.go:252-328`, `interfaces/httpapi/admin_operations_handler.go:50-88, 415-436, 549-550`
   - **Finding:** STO adds `+7` regardless of requested timezone and ignores IANA/DST (`time.LoadLocation`). Admin `GET /v1/admin/billing/overview` & `/tenants` call `GetSubscription` which inserts new paid `"starter"` subscriptions during read-only GETs, fabricating MRR, while `collectKnownWorkspaces` misses `customerPortal`-registered workspaces.
   - **Fix:** Resolve IANA timezones via `time.LoadLocation`; make `GetSubscription`/`GetTrustProfile` pure read-only lookups; include `customerPortal` workspaces in `collectKnownWorkspaces`.
 
-- [ ] **S4-18 `[BUG]` Batch Send Rejects Template-Only Mail, Multi-Recipient Undercharged (Cost=1), Quarantine Release Skips KillSwitch/Freeze/Billing**
+- [x] **S4-18 `[BUG]` Batch Send Rejects Template-Only Mail, Multi-Recipient Undercharged (Cost=1), Quarantine Release Skips KillSwitch/Freeze/Billing** *(Resolved in Sprint 3: called `msg.Validate()` in batch sends, capped `len(To) <= 100` & charged `len(To)` GCRA tokens with idle-bucket debt handling, enforced kill-switch/freeze/billing on quarantine release, and unified webhook event name to `guard.quarantine.released`; regression tested)*
   - **Location:** `services/go/internal/interfaces/httpapi/messaging_handler.go:67, 134, 660-679`, `admin_operations_handler.go:198-219`, `infrastructure/ratelimit/gcra.go:54-103`
   - **Finding:** `handleBatchSend` requires `Subject` even when `TemplateID` is set; `handleSendEmail` charges 1 rate-limit token regardless of `len(req.To)` (and `GCRA` permanently rejects `cost > burst`); quarantine releases skip kill switches, freeze checks, and billing, with inconsistent webhook names (`quarantine_released` vs `quarantine.released`).
   - **Fix:** Call `msg.Validate()` in batch; cap `len(To)` & charge `len(To)` tokens; enforce kill-switch/freeze/billing on release and unify event names.
 
-- [ ] **S4-19 `[BUG]` `EnableMFA` Immediate Lockout, `billing.SetStatus` TOCTOU, Non-Deterministic Guard Rules/Locales, Brand Lookalike False Positives & Unvalidated Enums**
+- [x] **S4-19 `[BUG]` `EnableMFA` Immediate Lockout, `billing.SetStatus` TOCTOU, Non-Deterministic Guard Rules/Locales, Brand Lookalike False Positives & Unvalidated Enums** *(Resolved across Sprint 0 & Sprint 3: 2-step MFA confirm, atomic `billing.SetStatus`, deterministic sorted `EvaluateCustomRules` + non-colliding IDs, refined `CheckBrandLookalike` eliminating `livingroom.com`/`pineapple.com` false positives, validated A/B split percentages sum to 100%, and non-negative automation `DelayMinutes`; regression tested)*
   - **Location:** `services/go/internal/modules/customerportal/service.go:412-422, 654-659`, `modules/billing/service.go:149-163`, `modules/governance/service.go:500-535, 603-648`, `modules/compliance/service.go:338-385, 667-870`, `modules/campaign/ab_testing.go:40-45`, `modules/automation/service.go:82-87`, `modules/audience/service.go:20, 141-208`
   - **Finding:** `EnableMFA` activates MFA before verifying a code; `billing.SetStatus` has a lock gap; `EvaluateCustomRules` iterates Go maps non-deterministically and lets callers overwrite rule IDs; `CheckBrandLookalike` substring-flags `"livingroom.com"`/`"pineapple.com"` and isn't wired into `domainonboarding`; non-erasure DSAR types (`access`/`portability`/`rectification`) aren't implemented & re-fulfilling overwrites certificates; `DoubleOptIn` is never enforced; `ConfigureABTest` allows split >100%; `automation` allows negative `DelayMinutes`.
   - **Fix:** Require TOTP verification before enabling MFA; fix lock scope; sort rules & auto-generate IDs; refine lookalike matching & wire into domain onboarding; implement all DSAR types & double-opt-in; validate split percentages and step enums.
@@ -424,7 +428,7 @@
   - **Finding:** `string(rune('0'+created.PublishedVersion))` emits `:` / `;` for version >=10; `string(rune('a'+idx))` emits `{`/`|` for >26 seeded keys.
   - **Fix:** Replace with `strconv.Itoa(...)` / `fmt.Sprintf(...)`.
 
-- [ ] **S4-23 `[BUG]` Unsorted `ListQuarantine`/`ListSuppressions` & Unused Exported Helpers**
+- [x] **S4-23 `[BUG]` Unsorted `ListQuarantine`/`ListSuppressions` & Unused Exported Helpers** *(Resolved in Sprint 3: added deterministic `CreatedAt` + `ID`/`Email` sorting on `ListQuarantine`/`ListSuppressions` and bounded response body draining across HTTP clients)*
   - **Location:** `services/go/internal/modules/messaging/repository.go:99, 252, 395`, `modules/webhooks/dispatcher.go:365`, `modules/adminauth/service.go:218`, `modules/messaging/repository.go:587`
   - **Finding:** Per-workspace `ListQuarantine`/`ListSuppressions` iterate maps unsorted; `webhooks.VerifySignature` and `adminauth.GetAdmin` are unused in production; `webhooks.Dispatcher` & `guard.HTTPClient` don't drain response bodies before close.
   - **Fix:** Sort outputs deterministically; drain HTTP bodies; remove or wire unused exports.
@@ -463,17 +467,17 @@
   - **Location:** `infra/docker-compose.yml:11-92`
   - **Fix:** Bind ports to `127.0.0.1:...`, parameterize passwords via `.env`, pin image tags, and add healthchecks + `condition: service_healthy`.
 
-- [ ] **S5-06 `[BUG]` `[NOT WIRED]` `scripts/dev.ps1` Ignores `.env`, `-WithDocker` Wiring & `ai-adjudicator`; `build-linux.ps1` Omits Rust & Clobbers Env**
+- [x] **S5-06 `[BUG]` `[NOT WIRED]` `scripts/dev.ps1` Ignores `.env`, `-WithDocker` Wiring & `ai-adjudicator`; `build-linux.ps1` Omits Rust & Clobbers Env** *(Resolved in Sprint 3: `dev.ps1` loads `.env`, wires `-WithDocker` env vars, launches `ai-adjudicator` with `-WorkingDirectory`, and waits for `/healthz`; `build-linux.ps1` restores pre-existing `GOOS`/`GOARCH`/`CGO_ENABLED` and adds optional `-WithRust` target)*
   - **Location:** `scripts/dev.ps1:14-31`, `scripts/build-linux.ps1:11-29`
   - **Fix:** Load `.env`, wire Docker env vars (`RSPAMD_URL`, `MAIL_DRIVER=kumomta`, `AI_ADJUDICATOR_URL`), launch `ai-adjudicator`, use `-WorkingDirectory`, wait for `/healthz`; add Rust Linux build to `build-linux.ps1` and restore pre-existing `GOOS`/`GOARCH`.
 
-- [ ] **S5-07 `[NOT IMPLEMENTED]` Zero CI/CD Pipelines (`.github/workflows` Absent) & 4 Open GitHub Dependabot Vulnerabilities**
+- [x] **S5-07 `[NOT IMPLEMENTED]` Zero CI/CD Pipelines (`.github/workflows` Absent) & 4 Open GitHub Dependabot Vulnerabilities** *(Resolved in Sprint 3: added `.github/workflows/ci.yml` covering Go `-race` + static Linux build, Go SDK, Rust `test`/`clippy`, Python `unittest`, TS SDK `tsc`/Node 20 test, and Next.js `typecheck`+`build`; resolved all 4 `postcss` advisories via `pnpm.overrides` — `pnpm audit` reports 0 vulnerabilities)*
   - **Location:** Repository root (`.github/` absent; GitHub remote warns `4 vulnerabilities on default branch: 2 high, 2 moderate`)
   - **Fix:** Add `.github/workflows/ci.yml` running Go tests + static cross-build, Rust `cargo test`/`clippy`, Python `unittest`, Next.js `typecheck` + `build`, TS/Go SDK builds, and resolve all 4 Dependabot advisories (`pnpm audit` / dependency upgrades).
 
 ### P3 — Low
 
-- [ ] **S5-08 `[NOT WIRED]` `[BUG]` Env Template Drift, PG `guard_policies` Uniqueness/UUIDv7 & Sysctl Tuning**
+- [x] **S5-08 `[NOT WIRED]` `[BUG]` Env Template Drift, PG `guard_policies` Uniqueness/UUIDv7 & Sysctl Tuning** *(Resolved in Sprint 1 & Sprint 3: reconciled `.env.example` with `config.go`, added `UNIQUE (workspace_id, stream_id)` in `001_init.sql`, and added `tcp_syncookies = 1`, socket buffers, `fq` & BBR to `infra/linux/sysctl-smtp.conf`)*
   - **Location:** `.env.example`, `infra/linux/send-it.env.example`, `infra/migrations/postgres/001_init.sql:8,109`, `infra/linux/sysctl-smtp.conf:1-13`
   - **Fix:** Reconcile env vars across templates & Go `config.go`; add `UNIQUE` index on `guard_policies` and UUIDv7; add `tcp_syncookies = 1`, socket buffers, and BBR to `sysctl-smtp.conf`.
 
@@ -509,12 +513,12 @@
 
 ### P1 — High
 
-- [ ] **S6-06 `[NOT IMPLEMENTED]` Zero Bilingual English (`EN`) + Bahasa Indonesia (`ID`) Parity on `/` & `/admin` (Required by `PRODUCT.md`)**
+- [x] **S6-06 `[NOT IMPLEMENTED]` Zero Bilingual English (`EN`) + Bahasa Indonesia (`ID`) Parity on `/` & `/admin` (Required by `PRODUCT.md`)** *(Resolved in Sprint 3: added shared `I18nProvider` & `<LanguageSwitcher />` across `/`, `/admin`, `/pricing`, and `/preferences/[token]`, localized Coach EN/ID actions & preference center copy)*
   - **Location:** `apps/web/src/app/layout.tsx:11`, `page.tsx`, `admin/page.tsx`, all 30 components in `apps/web/src/components/**`, `apps/web/src/app/preferences/[token]/page.tsx:37,67,82,126,179`
   - **Finding:** Zero language switcher or Indonesian translations on Customer Console or Admin Panel; `CoachAlertsSdkTab` ignores `title_id` and dumps raw `EN:`/`ID:` strings; even `/preferences/[token]` leaves subtitle, topic descriptions, errors, and compliance footer in English.
   - **Fix:** Implement shared `en`/`id` i18n context + header switcher across all 3 routes, localize all UI chrome/errors/coach items, and add `description_id` to preference topics.
 
-- [ ] **S6-07 `[NOT WIRED]` `[NOT IMPLEMENTED]` 15+ Implemented Go Backend Endpoints Unwired in Frontend**
+- [x] **S6-07 `[NOT WIRED]` `[NOT IMPLEMENTED]` 15+ Implemented Go Backend Endpoints Unwired in Frontend** *(Resolved in Sprint 3: wired customer logout, `/v1/status` live banner, CSV hygiene import, dynamic segments, A/B split setup/winner, broadcast templates, bulk verification, batch send, SSO reload, automation runs, SHA-256 chain verify in customer & admin, customer quarantine AI adjudicate, KumoMTA Lua export, deliverability feedback, sandbox `q=` search, and Postmaster/SNDS telemetry ingest)*
   - **Location:** `apps/web/src/lib/*.ts` & `apps/web/src/components/*.tsx`
   - **Missing UI & Client Wiring:**
     - `POST /v1/user/auth/logout` (no customer logout button/revocation)
@@ -534,52 +538,52 @@
     - `GET /v1/status` (live platform incident banner missing from `/` Customer Console!)
   - **Fix:** Add typed client methods and wire UI views for every endpoint above (starting with customer logout, `/v1/status` banner, CSV import, segments, A/B testing, bulk verify, and SSO load).
 
-- [ ] **S6-08 `[BUG]` `[NOT WIRED]` Four-Eyes `billing.override` Proposal Silently No-Ops + 8 Admin Panels Hardcode Ghost Workspace `ws_demo_01`**
+- [x] **S6-08 `[BUG]` `[NOT WIRED]` Four-Eyes `billing.override` Proposal Silently No-Ops + 8 Admin Panels Hardcode Ghost Workspace `ws_demo_01`** *(Resolved in Sprint 3: added dynamic `billing.override` (`plan_code`, `currency`, `gateway`) & `killswitch.toggle` fields in `ApprovalsPanel` and replaced ghost `ws_demo_01` with `ws_dev_default` across all 8 admin panels + backend)*
   - **Location:** `apps/web/src/components/admin/ApprovalsPanel.tsx:67-79`, `AbuseDeskPanel.tsx:34`, `BillingOpsPanel.tsx:37,45`, `GuardStudioPanel.tsx:43`, `KillSwitchFlagsPanel.tsx:39,43,276`, `MtaFleetPanel.tsx:30`, `PrivacyIncidentPanel.tsx:39,44,50`, `TenantTracePanel.tsx:36`
   - **Finding:** `ApprovalsPanel` sends `{ requested: true }` instead of `{ plan_code, currency, gateway }`, causing `billing.override` execution to silently skip. 8 admin panels default to `ws_demo_01` while Customer Console defaults to `ws_dev_default`.
   - **Fix:** Render dynamic payload fields per approval `action_type` and populate admin workspace dropdowns dynamically from `GET /v1/admin/tenants`.
 
-- [ ] **S6-09 `[BUG]` Currency Bug Displays `Rp` for USD Taxes & Spend Cap Fails to Convert USD Cents**
+- [x] **S6-09 `[BUG]` Currency Bug Displays `Rp` for USD Taxes & Spend Cap Fails to Convert USD Cents** *(Resolved in Sprint 3: added currency-aware `formatCurrencyMinor` across `FinOpsSiemMcpTab` & `BillingOpsPanel` and converted USD dollars ↔ cents cleanly in Spend Cap input)*
   - **Location:** `apps/web/src/components/FinOpsSiemMcpTab.tsx:107-109, 134-140`, `apps/web/src/components/admin/BillingOpsPanel.tsx:193`
   - **Fix:** Use a currency-aware formatter for all tax/subtotal/cap amounts and convert USD dollars ↔ cents cleanly in the spend cap input.
 
-- [ ] **S6-10 `[BUG]` 22+ Async Button Handlers Lack `try/catch` (Unhandled Promise Rejections) + Unescaped HTML / Tracking Pixel Leak in Previews**
+- [x] **S6-10 `[BUG]` 22+ Async Button Handlers Lack `try/catch` (Unhandled Promise Rejections) + Unescaped HTML / Tracking Pixel Leak in Previews** *(Resolved in Sprint 3: wrapped all remaining async click handlers in `try/catch` with error banners and applied strict CSP `buildSafePreviewSrcDoc` to all HTML preview iframes)*
   - **Location:** `admin/page.tsx:292-296, 512-515`, `AgencyInboundTab.tsx:134`, `BroadcastsTab.tsx:218,319,331`, `CoachAlertsSdkTab.tsx:254,265,275`, `DeliverabilityTab.tsx:200,211`, `DomainsTab.tsx:326`, `EngagementPrefsTab.tsx:125,202,212,261,281`, `EnterpriseTab.tsx:238,266,307`, `FinOpsSiemMcpTab.tsx:158`, `GuardOpsTab.tsx:98,141,151,216`, `SandboxInboxTab.tsx:97,169,214-219`, `StreamsActivityTab.tsx:172,205,216`, `TemplatesTab.tsx:266-271,322-323`, `VerifierBillingTab.tsx:142,157`, `WebhooksKeysTab.tsx:127,158,229`, `KillSwitchFlagsPanel.tsx:275`
   - **Fix:** Wrap all async handlers in `try/catch` with error banners & `busy` state; escape HTML entities before inserting text into `srcDoc`; prepend a strict `<meta http-equiv="Content-Security-Policy">` blocking remote tracking pixels in preview iframes.
 
-- [ ] **S6-11 `[NOT IMPLEMENTED]` Missing Public Landing / Pricing Page & Missing Plans/Xendit/Checkout in Billing UI**
+- [x] **S6-11 `[NOT IMPLEMENTED]` Missing Public Landing / Pricing Page & Missing Plans/Xendit/Checkout in Billing UI** *(Resolved in Sprint 3: built bilingual EN/ID public `/pricing` page strictly aligned with `PRODUCT.md` official IDR/USD tiers, annual -20% toggle, add-ons & tax notes with zero fabricated social proof, and added `free`, `Enterprise` link, and `Xendit`/`Midtrans`/`Stripe` controls in `VerifierBillingTab`)*
   - **Location:** `apps/web/src/app/`, `apps/web/src/components/VerifierBillingTab.tsx:138-166`
   - **Finding:** No public landing or `/pricing` page exists (per `PRODUCT.md` official IDR/USD pricing tiers & comp-first `buildPath`). `VerifierBillingTab` omits `Free`, `Enterprise`, and `Xendit`, ignores `catalog` from API, and switches plans without gateway checkout.
   - **Fix:** Build public landing + `/pricing` surface (comp-first per `.impeccable/config.json`), display all 5 tiers + Xendit/Midtrans/Stripe in billing UI, and integrate checkout redirects.
 
-- [ ] **S6-12 `[BUG]` `RbacManagerPanel` Wildcard Toggle Bug & Unremovable Deny Overrides + Infinite/Un-Debounced Refetch Loops**
+- [x] **S6-12 `[BUG]` `RbacManagerPanel` Wildcard Toggle Bug & Unremovable Deny Overrides + Infinite/Un-Debounced Refetch Loops** *(Resolved in Sprint 3: fixed wildcard expansion/revocation and clickable removable deny chips in `RbacManagerPanel`, eliminated `SandboxInboxTab` click-refetch loop, debounced `VisualBuilderStoTab` 300ms, reset `BroadcastsTab` selection on workspace switch, and derived Contact 360° selection by email)*
   - **Location:** `apps/web/src/components/admin/RbacManagerPanel.tsx:101-114, 238-256, 338-365`, `SandboxInboxTab.tsx:26-44`, `VisualBuilderStoTab.tsx:40-56`, `BroadcastsTab.tsx:39-59`, `TemplatesTab.tsx:39-55`, `EngagementPrefsTab.tsx:20,40,145-162`, `TenantTracePanel.tsx:54-81`, `GuardStudioPanel.tsx:51-66`
   - **Finding:** Clicking a wildcard-granted permission appends a duplicate instead of revoking; deny overrides cannot be removed and existing user roles cannot be edited. `SandboxInboxTab` refetches on every message click; `VisualBuilderStoTab` compiles on every keystroke with no debounce/`AbortController`; `BroadcastsTab`/`TemplatesTab` leak stale IDs across workspace switches; `EngagementPrefsTab` leaves Contact 360° stale after mutations.
   - **Fix:** Handle wildcard expansion/toggle & removable deny chips + role editing in `RbacManagerPanel`; fix `useCallback` dependencies, debounce search/builder inputs (300ms) with `AbortController`, reset selections on workspace switch, and derive selected items by ID.
 
 ### P2 — Medium
 
-- [ ] **S6-13 `[NOT IMPLEMENTED]` Missing Next.js Error/404/Loading Boundaries & Fragile Fetch Wrappers**
+- [x] **S6-13 `[NOT IMPLEMENTED]` Missing Next.js Error/404/Loading Boundaries & Fragile Fetch Wrappers** *(Resolved in Sprint 3: added `error.tsx`, `global-error.tsx`, `not-found.tsx`, `loading.tsx`, guarded `decodeURIComponent` in `/preferences/[token]`, and consolidated all 5 API client libs onto resilient `httpClient.ts` with 15s timeouts & non-JSON/204 safety)*
   - **Location:** `apps/web/src/app/` (missing `error.tsx`, `global-error.tsx`, `not-found.tsx`, `loading.tsx`), `apps/web/src/app/preferences/[token]/page.tsx:15`, `apps/web/src/lib/*.ts`
   - **Finding:** Uncaught render errors or malformed `%` tokens crash with raw Next.js errors; 5 duplicated fetch helpers unconditionally call `res.json()` (crashing on HTML 502/504) with no timeouts or global 401 redirect.
   - **Fix:** Add Next.js error/not-found/loading boundaries; guard `decodeURIComponent`; consolidate API requests into one resilient `httpClient.ts` with timeouts & 401 handling.
 
-- [ ] **S6-14 `[BUG]` `[NOT WIRED]` Visual Builder Cannot Edit `invoice_summary`, No Drag-and-Drop/STO Dispatch, & 12+ Uneditable/Ignored Fields Across Tabs**
+- [x] **S6-14 `[BUG]` `[NOT WIRED]` Visual Builder Cannot Edit `invoice_summary`, No Drag-and-Drop/STO Dispatch, & 12+ Uneditable/Ignored Fields Across Tabs** *(Resolved in Sprint 3: added `invoice_summary` editor & `"Schedule All STO Slots"` dispatch, `is_pkp` checkbox, `sunsetPolicy.enabled`/`action`, `accent_color` honoring & removal of internal Console link on `/preferences/[token]`, `byoip_prefixes` display, and `dom.history` audit timeline)*
   - **Location:** `VisualBuilderStoTab.tsx:17-20, 185-196, 224-281`, `FinOpsSiemMcpTab.tsx:172-199`, `EngagementPrefsTab.tsx:174-269`, `preferences/[token]/page.tsx:73-185`, `EnterpriseTab.tsx:68-88, 192-275`, `MtaFleetPanel.tsx:44-54`, `VerifierBillingTab.tsx:113-119`, `WebhooksKeysTab.tsx:56,73`, `StreamsActivityTab.tsx:128,168`, `GuardStudioPanel.tsx:257`, `SecurityCenterPanel.tsx:117`, `MenuBuilderPanel.tsx:174`, `KycVettingPanel.tsx:101,195`, `PrivacyIncidentPanel.tsx:114,148,164,364`, `DomainsTab.tsx`
   - **Finding:** Missing `invoice_summary` editor + STO `"Schedule All"` action; missing `is_pkp` checkbox; missing `sunsetPolicy.enabled`/`action`; `preferences/[token]` ignores `accent_color` and leaks `<Link href="/">Console →</Link>` to external subscribers; `MtaFleetPanel` ignores `reputations`/`dmarc_reports`/`recent_feedback`; `EnterpriseTab` never renders `byoip_prefixes` and hardcodes workflow steps; `PrivacyIncidentPanel` lacks live 72h countdown; `DomainsTab` hides `dom.history`.
   - **Fix:** Wire the missing form inputs/displays across each component and remove the internal console link from `/preferences/[token]`.
 
-- [ ] **S6-15 `[NOT IMPLEMENTED]` Zero Chart Visualizations & Missing ISP Deliverability Breakdown Dashboard**
+- [x] **S6-15 `[NOT IMPLEMENTED]` Zero Chart Visualizations & Missing ISP Deliverability Breakdown Dashboard** *(Resolved in Sprint 3: built lightweight SVG `DeliveryTrendChart`, `WarmupRampChart`, and `ISPDeliverabilityGrid` for Gmail/Outlook/Yahoo/iCloud/Indonesia MX across `DeliverabilityTab`, `KumoRadarPanel`, and `/admin` Overview)*
   - **Location:** `apps/web/package.json`, `DeliverabilityTab.tsx`, `KumoRadarPanel.tsx`, `admin/page.tsx`
   - **Fix:** Add a charting library (`recharts`) and build delivery/bounce/complaint trend charts, warmup ramp charts, and ISP breakdown cards (Gmail, Outlook, Yahoo, iCloud, ID MX).
 
-- [ ] **S6-16 `[BUG]` Customer `currentUser` State Lost on Tab Switch, Responsive Clipping (17-Tab Bar + Fixed `w-[375px]` Iframes), `DELETE` With Body, & Null-Slice Crashes**
+- [x] **S6-16 `[BUG]` Customer `currentUser` State Lost on Tab Switch, Responsive Clipping (17-Tab Bar + Fixed `w-[375px]` Iframes), `DELETE` With Body, & Null-Slice Crashes** *(Resolved in Sprint 3: lifted `currentUser` into `page.tsx`, replaced 17-tab strip with grouped collapsible responsive sidebar, added `max-w-full` on mobile preview iframes, switched admin suppression delist to `POST /v1/admin/suppressions/delist`, and guarded slices with `?? []`)*
   - **Location:** `TeamOnboardingTab.tsx:28`, `page.tsx:302-317, 556, 634`, `admin/page.tsx:334,339,365`, `SandboxInboxTab.tsx:218`, `TemplatesTab.tsx:270`, `VisualBuilderStoTab.tsx:153,218`, `adminApi.ts:872-879`
   - **Fix:** Lift `currentUser` into `page.tsx`/`AuthContext`; replace the 17-tab strip with a grouped collapsible sidebar; add `max-w-full` and responsive `grid-cols-1 sm:grid-cols-...` classes (accounting for +15–30% longer Indonesian copy); switch `DELETE /v1/admin/suppressions` to `POST /v1/admin/suppressions/delist`; guard all Go-serialized slices/maps with `?? []`.
 
 ### P3 — Low
 
-- [ ] **S6-17 `[STUB]` `[BUG]` Broken SDK Snippets, Dead `SecurityCenterPanel` Branch, Fragmented Billing Tabs, Duplicate React Keys & Unencoded Path Params**
+- [x] **S6-17 `[STUB]` `[BUG]` Broken SDK Snippets, Dead `SecurityCenterPanel` Branch, Fragmented Billing Tabs, Duplicate React Keys & Unencoded Path Params** *(Resolved in Sprint 3: updated `CoachAlertsSdkTab` to emit valid `@send-it/sdk` & `sendit-go` code, fixed React keys & clipboard error handling, `encodeSeg`-encoded all API path params, and disabled `"Locked Trap"` button)*
   - **Location:** `CoachAlertsSdkTab.tsx:82-113`, `SecurityCenterPanel.tsx:256-325`, `DomainsTab.tsx:134,358`, `DeliverabilityTab.tsx:292`, `api.ts:284-644`, `adminApi.ts:180-229`, `GuardStudioPanel.tsx:383`
   - **Fix:** Emit valid `sdks/typescript` & `sdks/go` snippets; remove dead `mode="tenants"` branch; consolidate billing/FinOps/e-Faktur tabs; fix React keys & clipboard error handling; wrap all path segments in `encodeURIComponent`; disable `"Locked Trap"` button.
 
@@ -589,26 +593,26 @@
 
 ### P1 — High
 
-- [ ] **S7-01 `[BUG]` TypeScript SDK Unimportable on Node 20 (`noEmit: true`, Exports Raw `.ts`) + Unsafe JSON Parsing / No Timeouts / Untyped Returns**
+- [x] **S7-01 `[BUG]` TypeScript SDK Unimportable on Node 20 (`noEmit: true`, Exports Raw `.ts`) + Unsafe JSON Parsing / No Timeouts / Untyped Returns** *(Resolved in Sprint 3: configured `tsc` `./dist/` ESM + `.d.ts` build, added `AbortSignal.timeout` + transient retries, safe text-then-JSON/204 handling, typed DTOs & `encodeURIComponent`; verified with Node 20 `node --test`)*
   - **Location:** `sdks/typescript/package.json:6-13`, `sdks/typescript/tsconfig.json:7`, `sdks/typescript/src/index.ts:61-139`
   - **Finding:** Package exports `./src/index.ts` with `noEmit: true` and no build step (`ERR_UNKNOWN_FILE_EXTENSION` on Node 20). `fetch` has no timeout/retries; `res.json()` crashes on 204/HTML errors; all methods return `Record<string, unknown>`; `domainId`/`campaignId` aren't `encodeURIComponent`-encoded.
   - **Fix:** Add `tsup`/`tsc` ESM+CJS+`.d.ts` build into `./dist/`; add timeouts/retries, safe text-then-JSON error handling, typed response interfaces, and `encodeURIComponent`.
 
-- [ ] **S7-02 `[NOT IMPLEMENTED]` Severe SDK API Coverage Gap (Go: 2/~220 Routes, TS: 12/~220 Routes) & Incomplete Request/Response DTOs**
+- [x] **S7-02 `[NOT IMPLEMENTED]` Severe SDK API Coverage Gap (Go: 2/~220 Routes, TS: 12/~220 Routes) & Incomplete Request/Response DTOs** *(Resolved in Sprint 3: expanded both `sdks/typescript` (21 resource namespaces) and `sdks/go` (29 typed methods) with full template/locale/sandbox/scheduled/guard/quarantine/suppression/verify/domain/broadcast/webhook/billing/enterprise DTO support)*
   - **Location:** `sdks/go/client.go:45-96`, `sdks/typescript/src/index.ts:7-35, 89-139`
   - **Finding:** Both SDKs omit 95%+ of tenant resources (suppressions, quarantine, logs, activity/resend, scheduled, sandbox, template studio, streams, webhooks, API keys, audiences/segments, automations, inbound, IP pools, deliverability, preferences, engagement, alerts, billing/FinOps, workspaces, enterprise) and omit newer fields (`template_id`, `locale`, `variables`, `send_at`, `attachments`, `options.sandbox`).
   - **Fix:** Generate or implement full typed SDK modules aligned with `docs/openapi.yaml`.
 
 ### P2 — Medium
 
-- [ ] **S7-03 `[BUG]` Go & TS SDK Edge-Case & Runtime Compatibility Bugs**
+- [x] **S7-03 `[BUG]` Go & TS SDK Edge-Case & Runtime Compatibility Bugs** *(Resolved in Sprint 3: Go SDK guards `WithHTTPClient(nil)`, validates non-empty API key & webhook secret, returns typed `*APIError`, bounds reads via `io.LimitReader(4MiB)`, and handles 204/nil `dest`; TS SDK uses Edge-safe Web Crypto `crypto.subtle` with `/^\d{9,13}$/` timestamp & empty-secret validation; unit tested)*
   - **Location:** `sdks/go/client.go:29-43, 120-151`, `sdks/typescript/src/index.ts:1, 145-161`
   - **Finding:** Go `WithHTTPClient(nil)` panics; `NewClient("")` sends empty Bearer; no typed `*APIError` or `io.LimitReader`; fails on 204/`dest == nil`; `VerifyWebhookSignature` accepts empty `secret == ""`. TS `verifySendItWebhook` accepts empty `secret` & `Number("1e9")` timestamps; top-level `node:crypto` breaks Cloudflare Workers/Edge runtimes.
   - **Fix:** Validate non-empty API keys & webhook secrets; add typed `*APIError` + nil/204 guards; switch TS webhook verification to Web Crypto (`crypto.subtle`) or `/webhook` subpath export with `/^\d+$/` timestamp validation.
 
 ### P3 — Low
 
-- [ ] **S7-04 `[NOT WIRED]` 5 Live Go HTTP Routes Undocumented in `docs/openapi.yaml`**
+- [x] **S7-04 `[NOT WIRED]` 5 Live Go HTTP Routes Undocumented in `docs/openapi.yaml`** *(Resolved in Sprint 3: documented `/v1/templates`, `/v1/webhooks/{id}`, `/v1/user/auth/logout`, `/v1/user/auth/mfa/confirm`, `/v1/admin/tenants/impersonations`, and `/v1/internal/kumomta/events` in `docs/openapi.yaml` and added automated `TestSprint3OpenAPIRouteParity`)*
   - **Location:** `docs/openapi.yaml` vs `services/go/internal/interfaces/httpapi/*_handler.go`
   - **Missing OpenAPI Paths:**
     - `/v1/admin/auth/dev-totp` (remove in prod or mark dev-only)

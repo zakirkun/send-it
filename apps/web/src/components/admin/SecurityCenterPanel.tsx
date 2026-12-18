@@ -17,6 +17,7 @@ import {
   revokeAdminSession,
   StepUpMFARequiredError,
   updateAdminSecurityPolicy,
+  verifyAdminAuditLogs,
 } from "@/lib/adminApi";
 
 export function SecurityCenterPanel({
@@ -326,17 +327,37 @@ export function SecurityCenterPanel({
 
       {mode === "audit" && audits && (
         <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold uppercase tracking-wider text-zinc-300">
               Platform Internal Admin SHA-256 Audit Chain ({audits.count} entries)
             </h3>
-            <span
-              className={`rounded px-2.5 py-1 font-mono text-xs ${
-                audits.chain_valid ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/20 text-rose-300"
-              }`}
-            >
-              SHA-256 INTEGRITY: {audits.chain_valid ? "VERIFIED INTACT" : "TAMPERED"}
-            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const v = await verifyAdminAuditLogs(token);
+                    setNotice(
+                      v.valid
+                        ? `Verified platform SHA-256 audit chain intact across ${v.entries} entries.`
+                        : "WARNING: Platform audit chain integrity check FAILED!"
+                    );
+                  } catch (ex) {
+                    handleErr(ex);
+                  }
+                }}
+                className="rounded border border-sky-500/40 px-2.5 py-1 font-mono text-xs text-sky-300 hover:bg-sky-500/10"
+              >
+                Verify SHA-256 Chain
+              </button>
+              <span
+                className={`rounded px-2.5 py-1 font-mono text-xs ${
+                  audits.chain_valid ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/20 text-rose-300"
+                }`}
+              >
+                SHA-256 INTEGRITY: {audits.chain_valid ? "VERIFIED INTACT" : "TAMPERED"}
+              </span>
+            </div>
           </div>
           <div className="space-y-1.5 font-mono text-xs">
             {audits.items.map((a) => (

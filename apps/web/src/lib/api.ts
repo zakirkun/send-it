@@ -1,3 +1,5 @@
+import { encodeSeg, safeFetchJSON } from "@/lib/httpClient";
+
 const rawApiUrl = (process.env.NEXT_PUBLIC_API_URL ?? "").trim().replace(/\/+$/, "");
 export const API_BASE =
   rawApiUrl.length > 0
@@ -195,26 +197,18 @@ export interface APIKeyMeta {
 }
 
 async function reqJSON<T>(path: string, apiKey: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  return safeFetchJSON<T>(`${API_BASE}${path}`, {
     ...init,
-    cache: "no-store",
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
     },
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error?.message ?? `HTTP ${res.status}`);
-  }
-  return data as T;
 }
 
 export async function fetchHealth(): Promise<HealthResponse> {
-  const res = await fetch(`${API_BASE}/healthz`, { cache: "no-store" });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  return safeFetchJSON<HealthResponse>(`${API_BASE}/healthz`, { timeoutMs: 8000 });
 }
 
 export function runGuardCheck(
@@ -259,8 +253,40 @@ export async function sendTestEmail(
     method: "POST",
     headers,
     body: JSON.stringify(payload),
+    signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(15000) : undefined,
   });
-  return { statusCode: res.status, body: await res.json() };
+  const txt = await res.text();
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = txt ? (JSON.parse(txt) as Record<string, unknown>) : {};
+  } catch {
+    parsed = { error: { message: txt.slice(0, 240) || `HTTP ${res.status}` } };
+  }
+  return { statusCode: res.status, body: parsed };
+}
+
+export function sendBatchEmails(
+  apiKey: string,
+  messages: Array<{
+    stream?: string;
+    from: string;
+    to: string[];
+    subject?: string;
+    html?: string;
+    text?: string;
+    template_id?: string;
+    locale?: string;
+    options?: { zero_body_retention?: boolean; guard_mode?: string; sandbox?: boolean };
+  }>
+) {
+  return reqJSON<{
+    total: number;
+    summary: Record<string, number>;
+    results: Array<{ index: number; status: string; http_status?: number; error?: string }>;
+  }>("/v1/emails/batch", apiKey, {
+    method: "POST",
+    body: JSON.stringify({ messages }),
+  });
 }
 
 export function fetchLogs(apiKey: string) {
@@ -289,19 +315,19 @@ export const createDomain = (
     body: JSON.stringify(payload),
   });
 export const verifyDomain = (apiKey: string, id: string) =>
-  reqJSON<SendingDomain>(`/v1/domains/${id}/verify`, apiKey, { method: "POST" });
+  reqJSON<SendingDomain>(`/v1/domains/${encodeSeg(id)}/verify`, apiKey, { method: "POST" });
 export const submitDomainReview = (apiKey: string, id: string, useCaseNotes: string) =>
-  reqJSON<SendingDomain>(`/v1/domains/${id}/submit-review`, apiKey, {
+  reqJSON<SendingDomain>(`/v1/domains/${encodeSeg(id)}/submit-review`, apiKey, {
     method: "POST",
     body: JSON.stringify({ use_case_notes: useCaseNotes }),
   });
 export const sendDomainTestEmail = (apiKey: string, id: string, to: string) =>
-  reqJSON<Record<string, unknown>>(`/v1/domains/${id}/test-send`, apiKey, {
+  reqJSON<Record<string, unknown>>(`/v1/domains/${encodeSeg(id)}/test-send`, apiKey, {
     method: "POST",
     body: JSON.stringify({ to }),
   });
 export const deleteDomain = (apiKey: string, id: string) =>
-  reqJSON<{ deleted: boolean }>(`/v1/domains/${encodeURIComponent(id)}`, apiKey, { method: "DELETE" });
+  reqJSON<{ deleted: boolean }>(`/v1/domains/${encodeSeg(id)}`, apiKey, { method: "DELETE" });
 
 // Trust, Quarantine & Suppressions
 export const fetchTrust = (apiKey: string) =>
@@ -310,10 +336,20 @@ export const unfreezeTrust = (apiKey: string) =>
   reqJSON<{ profile: TrustProfile }>("/v1/trust/unfreeze", apiKey, { method: "POST" });
 export const listQuarantine = (apiKey: string) =>
   reqJSON<{ items: QuarantineItem[] }>("/v1/quarantine", apiKey);
+export const adjudicateQuarantine = (apiKey: string, id: string) =>
+  reqJSON<{
+    quarantine_id: string;
+    recommendation: string;
+    confidence: number;
+    provider: string;
+    explanation_en: string;
+    explanation_id: string;
+    risk_factors?: string[];
+  }>(`/v1/quarantine/${encodeSeg(id)}/adjudicate`, apiKey, { method: "POST" });
 export const releaseQuarantine = (apiKey: string, id: string) =>
-  reqJSON<QuarantineItem>(`/v1/quarantine/${id}/release`, apiKey, { method: "POST" });
+  reqJSON<QuarantineItem>(`/v1/quarantine/${encodeSeg(id)}/release`, apiKey, { method: "POST" });
 export const blockQuarantine = (apiKey: string, id: string) =>
-  reqJSON<QuarantineItem>(`/v1/quarantine/${id}/block`, apiKey, { method: "POST" });
+  reqJSON<QuarantineItem>(`/v1/quarantine/${encodeSeg(id)}/block`, apiKey, { method: "POST" });
 export const listSuppressions = (apiKey: string) =>
   reqJSON<{ items: SuppressionEntry[] }>("/v1/suppressions", apiKey);
 export const addSuppression = (apiKey: string, email: string, reason: string) =>
@@ -322,7 +358,7 @@ export const addSuppression = (apiKey: string, email: string, reason: string) =>
     body: JSON.stringify({ email, reason }),
   });
 export const removeSuppression = (apiKey: string, email: string) =>
-  reqJSON<{ removed: boolean }>(`/v1/suppressions/${encodeURIComponent(email)}`, apiKey, {
+  reqJSON<{ removed: boolean }>(`/v1/suppressions/${encodeSeg(email)}`, apiKey, {
     method: "DELETE",
   });
 
@@ -335,11 +371,11 @@ export const createWebhook = (apiKey: string, url: string, events: string[]) =>
     body: JSON.stringify({ url, events }),
   });
 export const deleteWebhook = (apiKey: string, id: string) =>
-  reqJSON<{ deleted: boolean }>(`/v1/webhooks/${id}`, apiKey, { method: "DELETE" });
+  reqJSON<{ deleted: boolean }>(`/v1/webhooks/${encodeSeg(id)}`, apiKey, { method: "DELETE" });
 export const listWebhookDeliveries = (apiKey: string) =>
   reqJSON<{ items: WebhookDelivery[] }>("/v1/webhooks/deliveries", apiKey);
 export const replayWebhookDelivery = (apiKey: string, id: string) =>
-  reqJSON<WebhookDelivery>(`/v1/webhooks/deliveries/${id}/replay`, apiKey, { method: "POST" });
+  reqJSON<WebhookDelivery>(`/v1/webhooks/deliveries/${encodeSeg(id)}/replay`, apiKey, { method: "POST" });
 
 export const listAPIKeys = (apiKey: string) => reqJSON<{ items: APIKeyMeta[] }>("/v1/api-keys", apiKey);
 export const createAPIKey = (
@@ -351,7 +387,7 @@ export const createAPIKey = (
     body: JSON.stringify(payload),
   });
 export const revokeAPIKey = (apiKey: string, id: string) =>
-  reqJSON<{ revoked: boolean }>(`/v1/api-keys/${id}`, apiKey, { method: "DELETE" });
+  reqJSON<{ revoked: boolean }>(`/v1/api-keys/${encodeSeg(id)}`, apiKey, { method: "DELETE" });
 
 // Phase 2: Email Verifier
 export interface VerifyEmailResult {
@@ -375,6 +411,11 @@ export const verifyEmail = (apiKey: string, email: string, smtpProbe: boolean) =
   reqJSON<VerifyEmailResult>("/v1/verify", apiKey, {
     method: "POST",
     body: JSON.stringify({ email, smtp_probe: smtpProbe }),
+  });
+export const verifyBulkEmails = (apiKey: string, emails: string[], smtpProbe: boolean) =>
+  reqJSON<{ total: number; results: VerifyEmailResult[] }>("/v1/verify/bulk", apiKey, {
+    method: "POST",
+    body: JSON.stringify({ emails, smtp_probe: smtpProbe }),
   });
 
 // Phase 2: Audiences, Contacts & UU PDP DSAR
@@ -422,14 +463,14 @@ export const createAudience = (apiKey: string, name: string, physicalAddress: st
     body: JSON.stringify({ name, physical_address: physicalAddress }),
   });
 export const listContacts = (apiKey: string, audienceId: string) =>
-  reqJSON<{ items: Contact[] }>(`/v1/audiences/${audienceId}/contacts`, apiKey);
+  reqJSON<{ items: Contact[] }>(`/v1/audiences/${encodeSeg(audienceId)}/contacts`, apiKey);
 export const upsertContact = (
   apiKey: string,
   audienceId: string,
   email: string,
   firstName: string
 ) =>
-  reqJSON<Contact>(`/v1/audiences/${audienceId}/contacts`, apiKey, {
+  reqJSON<Contact>(`/v1/audiences/${encodeSeg(audienceId)}/contacts`, apiKey, {
     method: "POST",
     body: JSON.stringify({
       email,
@@ -438,9 +479,50 @@ export const upsertContact = (
       source: "console",
     }),
   });
+export const importAudienceCSV = (apiKey: string, audienceId: string, csvText: string) =>
+  reqJSON<{ imported: number; quarantined_risky: number; skipped: number }>(
+    `/v1/audiences/${encodeSeg(audienceId)}/import`,
+    apiKey,
+    {
+      method: "POST",
+      body: JSON.stringify({ csv: csvText }),
+    }
+  );
+export const evaluateAudienceSegment = (
+  apiKey: string,
+  audienceId: string,
+  payload: { match: "all" | "any"; rules: Array<{ field: string; operator: string; value: string }> }
+) =>
+  reqJSON<{ matched_count: number; contacts: Contact[] }>(
+    `/v1/audiences/${encodeSeg(audienceId)}/segments/evaluate`,
+    apiKey,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
 export const eraseContactDSAR = (apiKey: string, contactId: string) =>
-  reqJSON<{ status: string; contact: Contact }>(`/v1/contacts/${contactId}/erase`, apiKey, {
+  reqJSON<{ status: string; contact: Contact }>(`/v1/contacts/${encodeSeg(contactId)}/erase`, apiKey, {
     method: "DELETE",
+  });
+
+export interface BroadcastTemplate {
+  id: string;
+  name: string;
+  subject: string;
+  html_body: string;
+  text_body: string;
+}
+
+export const listBroadcastTemplates = (apiKey: string) =>
+  reqJSON<{ items: BroadcastTemplate[] }>("/v1/templates", apiKey);
+export const createBroadcastTemplate = (
+  apiKey: string,
+  payload: { name: string; subject: string; html_body: string; text_body: string }
+) =>
+  reqJSON<BroadcastTemplate>("/v1/templates", apiKey, {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 
 export const listCampaigns = (apiKey: string) => reqJSON<{ items: Campaign[] }>("/v1/campaigns", apiKey);
@@ -453,6 +535,7 @@ export const createCampaign = (
     subject: string;
     html_body: string;
     text_body: string;
+    template_id?: string;
   }
 ) =>
   reqJSON<Campaign>("/v1/campaigns", apiKey, {
@@ -460,11 +543,38 @@ export const createCampaign = (
     body: JSON.stringify(payload),
   });
 export const preflightCampaign = (apiKey: string, id: string) =>
-  reqJSON<{ passed: boolean; campaign: Campaign }>(`/v1/campaigns/${id}/preflight`, apiKey, {
+  reqJSON<{ passed: boolean; campaign: Campaign }>(`/v1/campaigns/${encodeSeg(id)}/preflight`, apiKey, {
     method: "POST",
   });
+export const configureCampaignAB = (
+  apiKey: string,
+  id: string,
+  payload: {
+    winning_metric: "open_rate" | "click_rate";
+    variant_a_subject: string;
+    variant_b_subject: string;
+    split_a_pct: number;
+  }
+) =>
+  reqJSON<Record<string, unknown>>(`/v1/campaigns/${encodeSeg(id)}/ab-setup`, apiKey, {
+    method: "POST",
+    body: JSON.stringify({
+      winning_metric: payload.winning_metric,
+      variant_a: { subject: payload.variant_a_subject, split_percentage: payload.split_a_pct },
+      variant_b: { subject: payload.variant_b_subject, split_percentage: 100 - payload.split_a_pct },
+    }),
+  });
+export const pickCampaignABWinner = (
+  apiKey: string,
+  id: string,
+  payload: { sent_a: number; opens_a: number; clicks_a: number; sent_b: number; opens_b: number; clicks_b: number }
+) =>
+  reqJSON<Record<string, unknown>>(`/v1/campaigns/${encodeSeg(id)}/ab-winner`, apiKey, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 export const sendCampaign = (apiKey: string, id: string) =>
-  reqJSON<{ campaign: Campaign; sample_track_token: string }>(`/v1/campaigns/${id}/send`, apiKey, {
+  reqJSON<{ campaign: Campaign; sample_track_token: string }>(`/v1/campaigns/${encodeSeg(id)}/send`, apiKey, {
     method: "POST",
   });
 
@@ -494,6 +604,19 @@ export interface BillingSummary {
     total_minor: number;
     overage_emails: number;
   };
+  catalog?: Record<
+    string,
+    {
+      code: string;
+      name: string;
+      price_usd_cents: number;
+      price_idr: number;
+      included_emails: number;
+      included_contacts: number;
+      included_verifies: number;
+      dedicated_ips: number;
+    }
+  >;
 }
 
 export const fetchBillingSummary = (apiKey: string) =>
@@ -594,7 +717,9 @@ export const provisionDedicatedIP = (apiKey: string, ipAddress: string, ptrHostn
 export const advanceIPWarmup = (apiKey: string, ip: string) =>
   reqJSON<IPPoolEntry>(`/v1/ip-pools/${encodeURIComponent(ip)}/warmup/advance`, apiKey, { method: "POST" });
 export const drainIP = (apiKey: string, ip: string) =>
-  reqJSON<IPPoolEntry>(`/v1/ip-pools/${encodeURIComponent(ip)}/drain`, apiKey, { method: "POST" });
+  reqJSON<IPPoolEntry>(`/v1/ip-pools/${encodeSeg(ip)}/drain`, apiKey, { method: "POST" });
+export const fetchKumoMTAConfig = (apiKey: string) =>
+  reqJSON<{ kumomta_lua: string }>("/v1/ip-pools/kumomta-config", apiKey);
 
 export const checkRBL = (apiKey: string, target: string) =>
   reqJSON<RBLReport>("/v1/deliverability/rbl-check", apiKey, {
@@ -610,6 +735,14 @@ export const ingestDMARCRUA = (apiKey: string, xml: string) =>
   });
 export const fetchReputation = (apiKey: string) =>
   reqJSON<ReputationSnapshot>("/v1/deliverability/reputation", apiKey);
+export const recordDeliverabilityFeedback = (
+  apiKey: string,
+  payload: { email: string; event_type: "hard_bounce" | "soft_bounce" | "complaint"; smtp_code: string; diagnostic: string }
+) =>
+  reqJSON<Record<string, unknown>>("/v1/deliverability/feedback", apiKey, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 
 export const listSubAccounts = (apiKey: string) =>
   reqJSON<{ items: SubAccount[] }>("/v1/workspaces", apiKey);
@@ -619,7 +752,7 @@ export const createSubAccount = (apiKey: string, name: string, region: string, d
     body: JSON.stringify({ name, env: "client", data_region: region, daily_quota_cap: dailyQuotaCap }),
   });
 export const issueSubAccountKey = (apiKey: string, workspaceId: string) =>
-  reqJSON<{ workspace: SubAccount; plaintext: string }>(`/v1/workspaces/${workspaceId}/issue-key`, apiKey, {
+  reqJSON<{ workspace: SubAccount; plaintext: string }>(`/v1/workspaces/${encodeSeg(workspaceId)}/issue-key`, apiKey, {
     method: "POST",
   });
 
@@ -695,9 +828,26 @@ export const triggerAutomationEvent = (
     method: "POST",
     body: JSON.stringify({ event, recipient, properties }),
   });
+export interface AutomationRunItem {
+  id: string;
+  workflow_name: string;
+  trigger_event: string;
+  recipient: string;
+  started_at: string;
+  steps: Array<{ step_order: number; type: string; status: string; detail: string; scheduled_at?: string }>;
+}
+export const listAutomationRuns = (apiKey: string) =>
+  reqJSON<{ count: number; items: AutomationRunItem[] }>("/v1/automations/runs", apiKey);
 
 export const fetchAuditLogs = (apiKey: string) =>
   reqJSON<{ chain_valid: boolean; count: number; items: AuditEntry[] }>("/v1/enterprise/audit-logs", apiKey);
+export const verifyEnterpriseAuditLogs = (apiKey: string) =>
+  reqJSON<{ valid: boolean; entries: number; latest_hash?: string }>("/v1/enterprise/audit-logs/verify", apiKey);
+export const fetchEnterpriseSSO = (apiKey: string) =>
+  reqJSON<{
+    configured: boolean;
+    sso?: { provider: string; entity_id: string; sso_url: string; enforce_sso: boolean; scim_enabled: boolean };
+  }>("/v1/enterprise/sso", apiKey);
 export const configureSSO = (
   apiKey: string,
   payload: { provider: string; entity_id: string; sso_url: string; enforce_sso: boolean; scim_enabled: boolean }

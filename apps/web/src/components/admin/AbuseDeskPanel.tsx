@@ -31,7 +31,7 @@ export function AbuseDeskPanel({
   const [stats, setStats] = useState({ pending: 0, total: 0, frozen: 0 });
   const [selected, setSelected] = useState<AdminQuarantineItem | null>(null);
   const [verdictMap, setVerdictMap] = useState<Record<string, AIAdjudicationVerdict>>({});
-  const [freezeTarget, setFreezeTarget] = useState("ws_demo_01");
+  const [freezeTarget, setFreezeTarget] = useState("ws_dev_default");
   const [freezeReason, setFreezeReason] = useState("Elevated spam complaints / phishing triage");
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);

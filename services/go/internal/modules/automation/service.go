@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"html"
 	"strings"
 	"sync"
 	"time"
@@ -194,7 +195,7 @@ func (m *Manager) TriggerEvent(workspaceID, eventName, recipient string, props m
 			}
 
 			subj := renderProps(st.Subject, recipient, props)
-			html := renderProps(st.HTMLBody, recipient, props)
+			htmlBody := renderPropsHTML(st.HTMLBody, recipient, props)
 			text := renderProps(st.TextBody, recipient, props)
 
 			if accumulatedDelay > 0 {
@@ -208,7 +209,7 @@ func (m *Manager) TriggerEvent(workspaceID, eventName, recipient string, props m
 					From:        st.From,
 					Recipient:   strings.TrimSpace(recipient),
 					Subject:     subj,
-					HTMLBody:    html,
+					HTMLBody:    htmlBody,
 					TextBody:    text,
 					ScheduledAt: sched,
 					Status:      "scheduled",
@@ -225,7 +226,7 @@ func (m *Manager) TriggerEvent(workspaceID, eventName, recipient string, props m
 				continue
 			}
 
-			msgID, status, detail := sendFn(st.From, recipient, subj, html, text)
+			msgID, status, detail := sendFn(st.From, recipient, subj, htmlBody, text)
 			run.Steps = append(run.Steps, StepExecution{
 				StepOrder: st.Order,
 				Type:      "send_email",
@@ -296,6 +297,16 @@ func renderProps(tmpl, recipient string, props map[string]string) string {
 	for k, v := range props {
 		out = strings.ReplaceAll(out, "{{"+k+"}}", v)
 		out = strings.ReplaceAll(out, "{{event."+k+"}}", v)
+	}
+	return out
+}
+
+func renderPropsHTML(tmpl, recipient string, props map[string]string) string {
+	out := strings.ReplaceAll(tmpl, "{{email}}", html.EscapeString(recipient))
+	for k, v := range props {
+		esc := html.EscapeString(v)
+		out = strings.ReplaceAll(out, "{{"+k+"}}", esc)
+		out = strings.ReplaceAll(out, "{{event."+k+"}}", esc)
 	}
 	return out
 }

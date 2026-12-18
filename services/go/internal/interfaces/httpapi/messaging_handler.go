@@ -66,9 +66,6 @@ func (s *Server) handleSendEmail(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.enforceRateLimit(w, principal, 1) {
-		return
-	}
 
 	tp := s.messages.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
 	if tp.AutoFrozen {
@@ -94,6 +91,10 @@ func (s *Server) handleSendEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := req.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_payload", err.Error())
+		return
+	}
+	// Charge GCRA tokens proportional to recipient count (S4-18).
+	if !s.enforceRateLimit(w, principal, len(req.To)) {
 		return
 	}
 
@@ -125,7 +126,15 @@ func (s *Server) handleBatchSend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_payload", err.Error())
 		return
 	}
-	if !s.enforceRateLimit(w, principal, len(req.Messages)) {
+	totalRecipients := 0
+	for _, msg := range req.Messages {
+		if n := len(msg.To); n > 0 {
+			totalRecipients += n
+		} else {
+			totalRecipients++
+		}
+	}
+	if !s.enforceRateLimit(w, principal, totalRecipients) {
 		return
 	}
 
@@ -133,12 +142,12 @@ func (s *Server) handleBatchSend(w http.ResponseWriter, r *http.Request) {
 	counts := map[string]int{"queued": 0, "quarantined": 0, "blocked": 0, "suppressed": 0, "invalid": 0}
 
 	for idx, msg := range req.Messages {
-		if strings.TrimSpace(msg.From) == "" || len(msg.To) == 0 || strings.TrimSpace(msg.Subject) == "" {
+		if err := msg.Validate(); err != nil {
 			counts["invalid"]++
 			results = append(results, map[string]any{
 				"index":  idx,
 				"status": "invalid",
-				"error":  "from, to, and subject are required",
+				"error":  err.Error(),
 			})
 			continue
 		}
@@ -829,16 +838,45 @@ func (s *Server) handleReleaseQuarantine(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	// Enforce live workspace freeze, kill switches, and billing standing before releasing quarantined mail (S4-18).
+	tp := s.messages.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
+	if tp.AutoFrozen {
+		writeError(w, http.StatusUnprocessableEntity, "workspace_frozen", tp.FreezeReason)
+		return
+	}
 	id := r.PathValue("id")
+	pending, exists := s.messages.GetQuarantineByID(id)
+	if !exists || pending.WorkspaceID != principal.WorkspaceID {
+		writeError(w, http.StatusNotFound, "not_found", "quarantine item not found")
+		return
+	}
+	streamType := "transactional"
+	if strings.HasPrefix(strings.ToLower(pending.Stream), "mkt") || strings.Contains(strings.ToLower(pending.Stream), "broadcast") {
+		streamType = "broadcast"
+	}
+	if ksBlocked, _, ksReason, _ := s.governance.CheckSendAllowed(streamType, pending.To); ksBlocked {
+		writeError(w, http.StatusServiceUnavailable, "kill_switch_active", ksReason)
+		return
+	}
+	if okQuota, quotaReason := s.billing.CheckSendQuota(principal.WorkspaceID, int64(max(1, len(pending.To)))); !okQuota {
+		writeError(w, http.StatusPaymentRequired, "billing_quota_blocked", quotaReason)
+		return
+	}
+
 	q, err := s.messages.ResolveQuarantine(principal.WorkspaceID, id, "released")
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 		return
 	}
+	metric := "tx"
+	if streamType == "broadcast" {
+		metric = "mkt"
+	}
+	s.billing.RecordUsage(principal.WorkspaceID, metric, int64(max(1, len(q.To))))
 	if s.mailer.Driver() != mta.DriverNoop {
 		go s.dispatchNative(q.MessageID, q.WorkspaceID, q.Stream, q.TrustTier, q.From, q.To, q.Subject, q.TextBody, q.HTMLBody, q.Headers)
 	}
-	s.webhooks.Emit(principal.WorkspaceID, "guard.quarantine_released", map[string]any{
+	s.webhooks.Emit(principal.WorkspaceID, "guard.quarantine.released", map[string]any{
 		"quarantine_id": q.ID,
 		"message_id":    q.MessageID,
 	})
