@@ -1,6 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { resolveAdminRoute } from "@/components/admin/AdminAuthContext";
 import {
   deleteAdminMenu,
   DynamicMenuItem,
@@ -146,13 +148,16 @@ export function MenuBuilderPanel({
                 <th className="py-2 pr-3">Order</th>
                 <th className="py-2 pr-3">Group / Label</th>
                 <th className="py-2 pr-3">Key</th>
+                <th className="py-2 pr-3">Route</th>
                 <th className="py-2 pr-3">Required Permission</th>
                 <th className="py-2 pr-3">Status</th>
                 <th className="py-2">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-800/60">
-              {menus.map((m) => (
+              {menus.map((m) => {
+                const href = resolveAdminRoute(m);
+                return (
                 <tr key={m.id}>
                   <td className="py-2 pr-3 text-zinc-500">{m.sort_order}</td>
                   <td className="py-2 pr-3 font-sans text-zinc-200">
@@ -160,6 +165,11 @@ export function MenuBuilderPanel({
                     {m.label}
                   </td>
                   <td className="py-2 pr-3 text-zinc-400">{m.key}</td>
+                  <td className="py-2 pr-3 text-sky-300">
+                    <Link href={href} className="hover:underline">
+                      {href}
+                    </Link>
+                  </td>
                   <td className="py-2 pr-3 text-emerald-400">{m.required_permission}</td>
                   <td className="py-2 pr-3">
                     <span
@@ -203,7 +213,8 @@ export function MenuBuilderPanel({
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

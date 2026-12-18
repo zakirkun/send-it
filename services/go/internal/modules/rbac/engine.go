@@ -163,23 +163,23 @@ func (e *Engine) seedDefaults() {
 	}
 
 	seedMenus := []MenuItem{
-		{ID: "menu_overview", Key: "overview", Label: "Executive Ops", GroupLabel: "Overview", Icon: "activity", Route: "/admin#overview", SortOrder: 10, RequiredPermission: "admin:overview:read", Enabled: true},
-		{ID: "menu_domains", Key: "domains", Label: "Domain Approvals", GroupLabel: "Trust & Safety", Icon: "globe-check", Route: "/admin#domains", SortOrder: 20, RequiredPermission: "admin:domains:read", Enabled: true},
-		{ID: "menu_kyc", Key: "kyc", Label: "KYC & Fraud Vetting", GroupLabel: "Trust & Safety", Icon: "user-check", Route: "/admin#kyc", SortOrder: 25, RequiredPermission: "admin:kyc:read", StepUpMFA: true, Enabled: true},
-		{ID: "menu_abuse", Key: "abuse", Label: "Abuse & Quarantine", GroupLabel: "Trust & Safety", Icon: "shield-alert", Route: "/admin#abuse", SortOrder: 30, RequiredPermission: "admin:guard:read", Enabled: true},
-		{ID: "menu_guard_studio", Key: "guard_studio", Label: "Guard Policy Studio", GroupLabel: "Trust & Safety", Icon: "sliders", Route: "/admin#guard_studio", SortOrder: 35, RequiredPermission: "admin:guard_rules:read", StepUpMFA: true, Enabled: true},
-		{ID: "menu_tenants", Key: "tenants", Label: "Tenants & Impersonation", GroupLabel: "Operations", Icon: "users", Route: "/admin#tenants", SortOrder: 40, RequiredPermission: "admin:tenants:read", StepUpMFA: true, Enabled: true},
-		{ID: "menu_trace", Key: "trace", Label: "Message Trace & DLQ", GroupLabel: "Operations", Icon: "search", Route: "/admin#trace", SortOrder: 45, RequiredPermission: "admin:trace:read", Enabled: true},
-		{ID: "menu_mta", Key: "mta", Label: "MTA Fleet & IP Pools", GroupLabel: "Infrastructure", Icon: "server", Route: "/admin#mta", SortOrder: 50, RequiredPermission: "admin:mta:read", Enabled: true},
-		{ID: "menu_queues", Key: "queues", Label: "KumoMTA & Postmaster", GroupLabel: "Infrastructure", Icon: "radar", Route: "/admin#queues", SortOrder: 52, RequiredPermission: "admin:queues:read", StepUpMFA: true, Enabled: true},
-		{ID: "menu_killswitches", Key: "killswitches", Label: "Kill Switches & Flags", GroupLabel: "Infrastructure", Icon: "zap-off", Route: "/admin#killswitches", SortOrder: 55, RequiredPermission: "admin:killswitch:read", StepUpMFA: true, Enabled: true},
-		{ID: "menu_billing", Key: "billing", Label: "Revenue & e-Faktur", GroupLabel: "Finance", Icon: "receipt", Route: "/admin#billing", SortOrder: 60, RequiredPermission: "admin:billing:read", Enabled: true},
-		{ID: "menu_approvals", Key: "approvals", Label: "Four-Eyes Approvals", GroupLabel: "Governance", Icon: "check-circle", Route: "/admin#approvals", SortOrder: 65, RequiredPermission: "admin:approvals:read", StepUpMFA: true, Enabled: true},
-		{ID: "menu_rbac", Key: "rbac", Label: "Dynamic RBAC & Roles", GroupLabel: "Governance", Icon: "key-round", Route: "/admin#rbac", SortOrder: 70, RequiredPermission: "admin:rbac:read", StepUpMFA: true, Enabled: true},
-		{ID: "menu_menus", Key: "menus", Label: "Dynamic Menu Builder", GroupLabel: "Governance", Icon: "layout-list", Route: "/admin#menus", SortOrder: 80, RequiredPermission: "admin:rbac:read", StepUpMFA: true, Enabled: true},
-		{ID: "menu_security", Key: "security", Label: "Security & Sessions", GroupLabel: "Security", Icon: "lock", Route: "/admin#security", SortOrder: 90, RequiredPermission: "admin:security:read", StepUpMFA: true, Enabled: true},
-		{ID: "menu_privacy", Key: "privacy", Label: "UU PDP, DSAR & Status", GroupLabel: "Security", Icon: "scale", Route: "/admin#privacy", SortOrder: 95, RequiredPermission: "admin:privacy:read", StepUpMFA: true, Enabled: true},
-		{ID: "menu_audit", Key: "audit", Label: "SHA-256 Audit Chain", GroupLabel: "Security", Icon: "file-check", Route: "/admin#audit", SortOrder: 100, RequiredPermission: "admin:audit:read", Enabled: true},
+		{ID: "menu_overview", Key: "overview", Label: "Executive Ops", GroupLabel: "Overview", Icon: "activity", Route: "/admin", SortOrder: 10, RequiredPermission: "admin:overview:read", Enabled: true},
+		{ID: "menu_domains", Key: "domains", Label: "Domain Approvals", GroupLabel: "Trust & Safety", Icon: "globe-check", Route: "/admin/domains", SortOrder: 20, RequiredPermission: "admin:domains:read", Enabled: true},
+		{ID: "menu_kyc", Key: "kyc", Label: "KYC & Fraud Vetting", GroupLabel: "Trust & Safety", Icon: "user-check", Route: "/admin/kyc", SortOrder: 25, RequiredPermission: "admin:kyc:read", StepUpMFA: true, Enabled: true},
+		{ID: "menu_abuse", Key: "abuse", Label: "Abuse & Quarantine", GroupLabel: "Trust & Safety", Icon: "shield-alert", Route: "/admin/abuse", SortOrder: 30, RequiredPermission: "admin:guard:read", Enabled: true},
+		{ID: "menu_guard_studio", Key: "guard_studio", Label: "Guard Policy Studio", GroupLabel: "Trust & Safety", Icon: "sliders", Route: "/admin/guard-studio", SortOrder: 35, RequiredPermission: "admin:guard_rules:read", StepUpMFA: true, Enabled: true},
+		{ID: "menu_tenants", Key: "tenants", Label: "Tenants & Impersonation", GroupLabel: "Operations", Icon: "users", Route: "/admin/tenants", SortOrder: 40, RequiredPermission: "admin:tenants:read", StepUpMFA: true, Enabled: true},
+		{ID: "menu_trace", Key: "trace", Label: "Message Trace & DLQ", GroupLabel: "Operations", Icon: "search", Route: "/admin/trace", SortOrder: 45, RequiredPermission: "admin:trace:read", Enabled: true},
+		{ID: "menu_mta", Key: "mta", Label: "MTA Fleet & IP Pools", GroupLabel: "Infrastructure", Icon: "server", Route: "/admin/mta", SortOrder: 50, RequiredPermission: "admin:mta:read", Enabled: true},
+		{ID: "menu_queues", Key: "queues", Label: "KumoMTA & Postmaster", GroupLabel: "Infrastructure", Icon: "radar", Route: "/admin/queues", SortOrder: 52, RequiredPermission: "admin:queues:read", StepUpMFA: true, Enabled: true},
+		{ID: "menu_killswitches", Key: "killswitches", Label: "Kill Switches & Flags", GroupLabel: "Infrastructure", Icon: "zap-off", Route: "/admin/killswitches", SortOrder: 55, RequiredPermission: "admin:killswitch:read", StepUpMFA: true, Enabled: true},
+		{ID: "menu_billing", Key: "billing", Label: "Revenue & e-Faktur", GroupLabel: "Finance", Icon: "receipt", Route: "/admin/billing", SortOrder: 60, RequiredPermission: "admin:billing:read", Enabled: true},
+		{ID: "menu_approvals", Key: "approvals", Label: "Four-Eyes Approvals", GroupLabel: "Governance", Icon: "check-circle", Route: "/admin/approvals", SortOrder: 65, RequiredPermission: "admin:approvals:read", StepUpMFA: true, Enabled: true},
+		{ID: "menu_rbac", Key: "rbac", Label: "Dynamic RBAC & Roles", GroupLabel: "Governance", Icon: "key-round", Route: "/admin/rbac", SortOrder: 70, RequiredPermission: "admin:rbac:read", StepUpMFA: true, Enabled: true},
+		{ID: "menu_menus", Key: "menus", Label: "Dynamic Menu Builder", GroupLabel: "Governance", Icon: "layout-list", Route: "/admin/menus", SortOrder: 80, RequiredPermission: "admin:rbac:read", StepUpMFA: true, Enabled: true},
+		{ID: "menu_security", Key: "security", Label: "Security & Sessions", GroupLabel: "Security", Icon: "lock", Route: "/admin/security", SortOrder: 90, RequiredPermission: "admin:security:read", StepUpMFA: true, Enabled: true},
+		{ID: "menu_privacy", Key: "privacy", Label: "UU PDP, DSAR & Status", GroupLabel: "Security", Icon: "scale", Route: "/admin/privacy", SortOrder: 95, RequiredPermission: "admin:privacy:read", StepUpMFA: true, Enabled: true},
+		{ID: "menu_audit", Key: "audit", Label: "SHA-256 Audit Chain", GroupLabel: "Security", Icon: "file-check", Route: "/admin/audit", SortOrder: 100, RequiredPermission: "admin:audit:read", Enabled: true},
 	}
 	for i := range seedMenus {
 		m := seedMenus[i]
@@ -412,7 +412,11 @@ func (e *Engine) UpsertMenu(item MenuItem) (MenuItem, error) {
 	}
 	item.Route = strings.TrimSpace(item.Route)
 	if item.Route == "" {
-		item.Route = "/admin#" + item.Key
+		if item.Key == "overview" {
+			item.Route = "/admin"
+		} else {
+			item.Route = "/admin/" + strings.ReplaceAll(item.Key, "_", "-")
+		}
 	}
 	// Prevent javascript:/external URL injection in SDUI menu routes.
 	if !strings.HasPrefix(item.Route, "/admin") || strings.ContainsAny(item.Route, " \t\r\n<>\"'") {
