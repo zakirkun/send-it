@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/send-it/sendit-core/internal/infrastructure/persistence"
 )
 
 type Plan struct {
@@ -85,16 +87,104 @@ var Catalog = map[string]Plan{
 }
 
 type Manager struct {
-	mu     sync.RWMutex
-	subs   map[string]*Subscription
-	meters map[string]*UsageMeter
+	mu                sync.RWMutex
+	subs              map[string]*Subscription
+	meters            map[string]*UsageMeter
+	processedWebhooks map[string]time.Time
+	backend           persistence.StateBackend
+	saver             *persistence.DebouncedSaver
 }
 
 func NewManager() *Manager {
 	return &Manager{
-		subs:   make(map[string]*Subscription),
-		meters: make(map[string]*UsageMeter),
+		subs:              make(map[string]*Subscription),
+		meters:            make(map[string]*UsageMeter),
+		processedWebhooks: make(map[string]time.Time),
 	}
+}
+
+// GetPlan returns the billing plan definition (falling back to free if unknown).
+func (m *Manager) GetPlan(planCode string) Plan {
+	if p, ok := Catalog[strings.ToLower(strings.TrimSpace(planCode))]; ok {
+		return p
+	}
+	return Catalog["free"]
+}
+
+// CheckSendQuota enforces billing standing (chargeback_frozen/past_due) and Free-plan hard stops (3,000/month).
+func (m *Manager) CheckSendQuota(workspaceID string, addEmails int64) (bool, string) {
+	sub := m.GetSubscription(workspaceID)
+	if sub.Status == "chargeback_frozen" || sub.Status == "past_due" {
+		return false, "workspace billing status is " + sub.Status
+	}
+	plan := m.GetPlan(sub.PlanCode)
+	if sub.PlanCode == "free" && plan.IncludedEmails > 0 {
+		usage := m.GetUsage(workspaceID)
+		if usage.TxEmailsSent+usage.MktEmailsSent+addEmails > plan.IncludedEmails {
+			return false, "Free plan monthly hard cap (3,000 emails) reached; upgrade to continue sending"
+		}
+	}
+	return true, ""
+}
+
+// ApplyPaymentWebhook processes verified Midtrans or Stripe webhook events idempotently,
+// mutating workspace subscription tier & billing standing cleanly.
+func (m *Manager) ApplyPaymentWebhook(provider, eventID, workspaceID, planCode, currency, eventStatus string) (Subscription, bool, error) {
+	ws := strings.TrimSpace(workspaceID)
+	if ws == "" {
+		return Subscription{}, false, errors.New("workspace_id is required for payment settlement")
+	}
+	dedupKey := strings.ToLower(strings.TrimSpace(provider)) + ":" + strings.TrimSpace(eventID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.processedWebhooks == nil {
+		m.processedWebhooks = make(map[string]time.Time)
+	}
+	if strings.TrimSpace(eventID) != "" {
+		if _, dup := m.processedWebhooks[dedupKey]; dup {
+			if existing, ok := m.subs[ws]; ok {
+				return *existing, true, nil
+			}
+			return Subscription{WorkspaceID: ws}, true, nil
+		}
+		m.processedWebhooks[dedupKey] = time.Now().UTC()
+	}
+
+	sub, ok := m.subs[ws]
+	if !ok {
+		sub = &Subscription{
+			WorkspaceID: ws,
+			PlanCode:    "free",
+			Currency:    "IDR",
+			Gateway:     strings.ToLower(strings.TrimSpace(provider)),
+			Status:      "active",
+		}
+		m.subs[ws] = sub
+	}
+
+	st := strings.ToLower(strings.TrimSpace(eventStatus))
+	switch st {
+	case "settlement", "capture", "paid", "invoice.paid", "checkout.session.completed":
+		if p := strings.ToLower(strings.TrimSpace(planCode)); p != "" {
+			if _, valid := Catalog[p]; valid {
+				sub.PlanCode = p
+			}
+		}
+		if cur := strings.ToUpper(strings.TrimSpace(currency)); cur == "USD" || cur == "IDR" {
+			sub.Currency = cur
+		}
+		sub.Gateway = strings.ToLower(strings.TrimSpace(provider))
+		sub.Status = "active"
+	case "chargeback", "charge.dispute.created", "dispute":
+		sub.Status = "chargeback_frozen"
+	case "deny", "expire", "cancel", "invoice.payment_failed", "past_due":
+		if sub.Status != "chargeback_frozen" {
+			sub.Status = "past_due"
+		}
+	}
+	sub.UpdatedAt = time.Now().UTC()
+	m.markDirtyLocked()
+	return *sub, false, nil
 }
 
 func (m *Manager) GetSubscription(workspaceID string) Subscription {
@@ -155,6 +245,7 @@ func (m *Manager) setSubscriptionInternal(workspaceID, planCode, currency, gatew
 		UpdatedAt:   time.Now().UTC(),
 	}
 	m.subs[workspaceID] = sub
+	m.markDirtyLocked()
 	return *sub, nil
 }
 
@@ -183,6 +274,7 @@ func (m *Manager) SetStatus(workspaceID, status string) (Subscription, error) {
 		sub.Status = st
 		sub.UpdatedAt = time.Now().UTC()
 	}
+	m.markDirtyLocked()
 	return *sub, nil
 }
 
@@ -230,6 +322,7 @@ func (m *Manager) RecordUsage(workspaceID, metric string, delta int64) {
 		meter.VerificationsRun += delta
 	}
 	meter.UpdatedAt = time.Now().UTC()
+	m.markDirtyLocked()
 }
 
 func (m *Manager) GetUsage(workspaceID string) UsageMeter {

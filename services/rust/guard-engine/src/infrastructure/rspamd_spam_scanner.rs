@@ -3,7 +3,8 @@ use crate::domain::entities::{
 };
 use crate::domain::ports::{BoxFuture, SpamScanner};
 use serde::Deserialize;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tracing::warn;
 
 const URL_SHORTENERS: &[&str] = &[
     "bit.ly",
@@ -54,7 +55,7 @@ struct RspamdSymbol {
 impl RspamdSpamScanner {
     pub fn new(rspamd_url: Option<String>) -> Self {
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_millis(80))
+            .timeout(Duration::from_millis(500))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self { rspamd_url, http }
@@ -131,17 +132,21 @@ impl RspamdSpamScanner {
                 .headers
                 .keys()
                 .any(|k| k.eq_ignore_ascii_case("List-Unsubscribe"));
+            let has_list_unsub_post = target.headers.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("List-Unsubscribe-Post")
+                    && v.to_lowercase().contains("list-unsubscribe=one-click")
+            });
             let has_body_unsub = html_lower.contains("unsubscribe")
                 || html_lower.contains("berhenti berlangganan")
                 || target.text.to_lowercase().contains("unsubscribe");
 
-            if !has_list_unsub {
+            if !has_list_unsub || !has_list_unsub_post {
                 score += 2.8;
                 symbols.push(GuardSymbol {
                     layer: "L3_compliance".to_string(),
                     name: "MISSING_RFC8058_UNSUBSCRIBE".to_string(),
                     score: 2.8,
-                    fix: "Add List-Unsubscribe and List-Unsubscribe-Post headers (required by Gmail/Yahoo/Outlook for bulk mail)."
+                    fix: "Add List-Unsubscribe and List-Unsubscribe-Post: List-Unsubscribe=One-Click headers (required by Gmail/Yahoo/Outlook for bulk mail)."
                         .to_string(),
                 });
             }
@@ -273,27 +278,61 @@ impl RspamdSpamScanner {
             StreamType::Transactional => "tx_outbound",
             StreamType::Broadcast => "mkt_outbound",
         };
-        let mime = format!(
-            "From: {}\r\nTo: {}\r\nSubject: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}\n{}",
-            target.from,
-            target.to.join(", "),
-            target.subject,
-            target.text,
-            target.html
+        let sanitize = |s: &str| s.replace(['\r', '\n'], " ");
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let boundary = format!("sendit-guard-{}", ts);
+        let mut mime = format!(
+            "From: {}\r\nTo: {}\r\nSubject: {}\r\nDate: Thu, 01 Jan 1970 00:00:00 +0000\r\nMessage-ID: <guard-{}@send-it.internal>\r\nMIME-Version: 1.0\r\n",
+            sanitize(&target.from),
+            sanitize(&target.to.join(", ")),
+            sanitize(&target.subject),
+            ts
         );
+        if !target.html.trim().is_empty() && !target.text.trim().is_empty() {
+            mime.push_str(&format!(
+                "Content-Type: multipart/alternative; boundary=\"{}\"\r\n\r\n--{}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}\r\n--{}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{}\r\n--{}--\r\n",
+                boundary, boundary, target.text, boundary, target.html, boundary
+            ));
+        } else if !target.html.trim().is_empty() {
+            mime.push_str(&format!(
+                "Content-Type: text/html; charset=utf-8\r\n\r\n{}\r\n",
+                target.html
+            ));
+        } else {
+            mime.push_str(&format!(
+                "Content-Type: text/plain; charset=utf-8\r\n\r\n{}\r\n",
+                target.text
+            ));
+        }
         let url = format!("{}/checkv2", base_url.trim_end_matches('/'));
-        let resp = self
+        let resp = match self
             .http
-            .post(url)
+            .post(&url)
             .header("Settings-ID", settings_id)
             .body(mime)
             .send()
             .await
-            .ok()?;
+        {
+            Ok(r) => r,
+            Err(err) => {
+                warn!(%url, %err, "rspamd L3 outbound check failed; degrading to local heuristics");
+                return None;
+            }
+        };
         if !resp.status().is_success() {
+            warn!(%url, status = %resp.status(), "rspamd returned non-2xx; degrading to local heuristics");
             return None;
         }
-        resp.json::<RspamdResponse>().await.ok()
+        match resp.json::<RspamdResponse>().await {
+            Ok(parsed) => Some(parsed),
+            Err(err) => {
+                warn!(%url, %err, "failed to parse rspamd JSON response");
+                None
+            }
+        }
     }
 }
 

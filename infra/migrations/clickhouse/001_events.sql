@@ -1,17 +1,17 @@
--- Send-It Phase 0 ClickHouse OLAP Schema
--- Aligned with docs/ERD.md
+-- Send-It ClickHouse OLAP Schema 001: Core Email & Guard Event Streams
+-- Aligned with docs/ERD.md and Go/Rust prefixed/UUIDv7 string IDs (S5-03)
 
 CREATE DATABASE IF NOT EXISTS sendit;
 
 CREATE TABLE IF NOT EXISTS sendit.email_events
 (
-    event_id            UUID,
-    message_id          UUID,
+    event_id            String,
+    message_id          String,
     workspace_id        String,
     stream_type         LowCardinality(String),
-    campaign_id         Nullable(UUID),
+    campaign_id         LowCardinality(String) DEFAULT '',
     domain_name         LowCardinality(String),
-    recipient_hash      FixedString(64),
+    recipient_hash      String,
     recipient_domain    LowCardinality(String),
     recipient_isp       LowCardinality(String),
     event_type          LowCardinality(String),
@@ -21,18 +21,22 @@ CREATE TABLE IF NOT EXISTS sendit.email_events
     rfc_enhanced_code   LowCardinality(String) DEFAULT '',
     bounce_category     LowCardinality(String) DEFAULT '',
     delivery_latency_ms UInt32 DEFAULT 0,
+    user_agent_family   LowCardinality(String) DEFAULT '',
+    geo_country         LowCardinality(String) DEFAULT '',
+    link_url_hash       String DEFAULT '',
     event_date          Date MATERIALIZED toDate(event_time),
     event_time          DateTime64(3, 'UTC')
 )
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(event_date)
 ORDER BY (workspace_id, stream_type, event_date, event_time, message_id)
+TTL toDate(event_time) + INTERVAL 90 DAY DELETE
 SETTINGS index_granularity = 8192;
 
 CREATE TABLE IF NOT EXISTS sendit.guard_audit_logs
 (
-    audit_id            UUID,
-    message_id          UUID,
+    audit_id            String,
+    message_id          String,
     workspace_id        String,
     stream_type         LowCardinality(String),
     trust_tier          LowCardinality(String),
@@ -52,4 +56,6 @@ CREATE TABLE IF NOT EXISTS sendit.guard_audit_logs
 )
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(event_date)
-ORDER BY (workspace_id, verdict, event_date, event_time);
+ORDER BY (workspace_id, verdict, event_date, event_time)
+TTL toDate(event_time) + INTERVAL 365 DAY DELETE
+SETTINGS index_granularity = 8192;

@@ -220,6 +220,10 @@ func (s *Server) handleAdminIngestSNDS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "snds_error", err.Error())
 		return
 	}
+	// Automatically drain IP in ipPools when Microsoft SNDS turns red or trap alarm fires (S4-09).
+	if strings.EqualFold(saved.Color, "red") || saved.TrapAlarm {
+		_, _ = s.ipPools.SetStatus(saved.IPAddress, "draining")
+	}
 	s.enterprise.AppendAudit(platformAdminAuditScope, admin.Email, "admin.snds.ingested", saved.IPAddress,
 		"Color="+saved.Color+" Traps="+strconv.Itoa(saved.SpamTrapHits))
 	writeJSON(w, http.StatusOK, saved)

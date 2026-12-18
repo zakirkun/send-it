@@ -53,16 +53,37 @@ type WorkflowRun struct {
 
 type StepSendFn func(from, to, subject, htmlBody, textBody string) (messageID string, status string, detail string)
 
+// DelayedStepJob stores a rendered drip automation email queued behind a delay step.
+type DelayedStepJob struct {
+	ID          string    `json:"id"`
+	RunID       string    `json:"run_id"`
+	WorkflowID  string    `json:"workflow_id"`
+	WorkspaceID string    `json:"workspace_id"`
+	StepOrder   int       `json:"step_order"`
+	From        string    `json:"from"`
+	Recipient   string    `json:"recipient"`
+	Subject     string    `json:"subject"`
+	HTMLBody    string    `json:"html_body,omitempty"`
+	TextBody    string    `json:"text_body,omitempty"`
+	ScheduledAt time.Time `json:"scheduled_at"`
+	Status      string    `json:"status"` // scheduled | dispatching | executed | blocked | failed | skipped
+	MessageID   string    `json:"message_id,omitempty"`
+	Detail      string    `json:"detail,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 type Manager struct {
-	mu        sync.RWMutex
-	workflows map[string]*Workflow
-	runs      map[string][]WorkflowRun
+	mu          sync.RWMutex
+	workflows   map[string]*Workflow
+	runs        map[string][]WorkflowRun
+	delayedJobs map[string]*DelayedStepJob
 }
 
 func NewManager() *Manager {
 	return &Manager{
-		workflows: make(map[string]*Workflow),
-		runs:      make(map[string][]WorkflowRun),
+		workflows:   make(map[string]*Workflow),
+		runs:        make(map[string][]WorkflowRun),
+		delayedJobs: make(map[string]*DelayedStepJob),
 	}
 }
 
@@ -83,6 +104,12 @@ func (m *Manager) CreateWorkflow(workspaceID, name, triggerEvent string, steps [
 		steps[i].Order = i + 1
 		if steps[i].Type == "" {
 			steps[i].Type = "send_email"
+		}
+		if steps[i].Type != "send_email" && steps[i].Type != "delay" {
+			return Workflow{}, errors.New("unsupported step type (use send_email or delay)")
+		}
+		if steps[i].Type == "delay" && steps[i].DelayMinutes < 0 {
+			return Workflow{}, errors.New("delay_minutes must be non-negative")
 		}
 	}
 	wf := &Workflow{
@@ -150,6 +177,7 @@ func (m *Manager) TriggerEvent(workspaceID, eventName, recipient string, props m
 		}
 
 		accumulatedDelay := time.Duration(0)
+		var pendingJobs []*DelayedStepJob
 		for _, st := range wf.Steps {
 			if st.Type == "delay" {
 				delayDur := time.Duration(st.DelayMinutes) * time.Minute
@@ -171,12 +199,28 @@ func (m *Manager) TriggerEvent(workspaceID, eventName, recipient string, props m
 
 			if accumulatedDelay > 0 {
 				sched := now.Add(accumulatedDelay)
+				job := &DelayedStepJob{
+					ID:          newID("wfj"),
+					RunID:       run.ID,
+					WorkflowID:  wf.ID,
+					WorkspaceID: workspaceID,
+					StepOrder:   st.Order,
+					From:        st.From,
+					Recipient:   strings.TrimSpace(recipient),
+					Subject:     subj,
+					HTMLBody:    html,
+					TextBody:    text,
+					ScheduledAt: sched,
+					Status:      "scheduled",
+					CreatedAt:   now,
+				}
+				pendingJobs = append(pendingJobs, job)
 				run.Steps = append(run.Steps, StepExecution{
 					StepOrder:   st.Order,
 					Type:        "send_email",
 					Status:      "scheduled",
 					ScheduledAt: &sched,
-					Detail:      "Scheduled drip email: " + subj,
+					Detail:      "Scheduled drip email (" + job.ID + "): " + subj,
 				})
 				continue
 			}
@@ -193,6 +237,9 @@ func (m *Manager) TriggerEvent(workspaceID, eventName, recipient string, props m
 
 		m.mu.Lock()
 		wf.RunCount++
+		for _, job := range pendingJobs {
+			m.delayedJobs[job.ID] = job
+		}
 		m.runs[workspaceID] = append([]WorkflowRun{run}, m.runs[workspaceID]...)
 		if len(m.runs[workspaceID]) > 100 {
 			m.runs[workspaceID] = m.runs[workspaceID][:100]
@@ -201,6 +248,47 @@ func (m *Manager) TriggerEvent(workspaceID, eventName, recipient string, props m
 		results = append(results, run)
 	}
 	return results
+}
+
+// ClaimDueDelayedJobs atomically transitions all due delayed drip steps to "dispatching".
+func (m *Manager) ClaimDueDelayedJobs(now time.Time) []DelayedStepJob {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	due := make([]DelayedStepJob, 0)
+	for _, job := range m.delayedJobs {
+		if job.Status == "scheduled" && !job.ScheduledAt.After(now) {
+			job.Status = "dispatching"
+			due = append(due, *job)
+		}
+	}
+	return due
+}
+
+// CompleteDelayedJob updates both the delayed job record and its corresponding WorkflowRun step execution.
+func (m *Manager) CompleteDelayedJob(jobID, msgID, status, detail string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.delayedJobs[jobID]
+	if !ok {
+		return
+	}
+	job.Status = status
+	job.MessageID = msgID
+	job.Detail = detail
+
+	runs := m.runs[job.WorkspaceID]
+	for i := range runs {
+		if runs[i].ID == job.RunID {
+			for j := range runs[i].Steps {
+				if runs[i].Steps[j].StepOrder == job.StepOrder {
+					runs[i].Steps[j].Status = status
+					runs[i].Steps[j].MessageID = msgID
+					runs[i].Steps[j].Detail = detail
+				}
+			}
+			break
+		}
+	}
 }
 
 func renderProps(tmpl, recipient string, props map[string]string) string {

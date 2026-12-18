@@ -1,6 +1,7 @@
 package messaging
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 )
@@ -25,6 +26,7 @@ func TestTrustCircuitBreakerAutoFreezesAfterThreeBlocks(t *testing.T) {
 func TestAtomicDiskPersistenceRestoresState(t *testing.T) {
 	tmpFile := filepath.Join(t.TempDir(), "state.json")
 	s1 := NewPersistentStore(50, tmpFile)
+	defer func() { _ = s1.Close(context.Background()) }()
 	s1.AddSuppression("ws_1", "bad@example.com", "hard_bounce", "5.1.1")
 	q := s1.AddQuarantine(QuarantineItem{
 		MessageID:   "msg_abc",
@@ -33,8 +35,12 @@ func TestAtomicDiskPersistenceRestoresState(t *testing.T) {
 		To:          []string{"c@d.com"},
 		Subject:     "Gray Zone",
 	})
+	if err := s1.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
 
 	s2 := NewPersistentStore(50, tmpFile)
+	defer func() { _ = s2.Close(context.Background()) }()
 	if len(s2.ListSuppressions("ws_1")) != 1 {
 		t.Fatalf("expected suppression persisted to disk")
 	}

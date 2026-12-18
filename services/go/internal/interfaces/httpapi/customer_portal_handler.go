@@ -430,36 +430,25 @@ func (s *Server) handleDispatchScheduledNow(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	if !s.enforceRateLimit(w, principal, 1) {
+		return
+	}
+	tp := s.messages.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
+	if tp.AutoFrozen || tp.AdminFrozen {
+		writeError(w, http.StatusUnprocessableEntity, "workspace_frozen", tp.FreezeReason)
+		return
+	}
 	targetID := r.PathValue("id")
-	var found *customerportal.ScheduledEmail
-	for _, item := range s.customerPortal.ListScheduled(principal.WorkspaceID) {
-		if item.ID == targetID {
-			cp := item
-			found = &cp
-			break
-		}
-	}
-	if found == nil || found.Status != "scheduled" {
-		writeError(w, http.StatusNotFound, "not_found", "Pending scheduled email not found.")
-		return
-	}
-	res, code, err := s.processSingleEmail(r.Context(), principal, dto.SendEmailRequest{
-		Stream:     found.Stream,
-		From:       found.From,
-		To:         found.To,
-		Subject:    found.Subject,
-		HTML:       found.HTML,
-		Text:       found.Text,
-		TemplateID: found.TemplateID,
-		Locale:     found.Locale,
-		Variables:  found.Variables,
-	}, "")
+	found, err := s.customerPortal.ClaimScheduledByID(principal.WorkspaceID, targetID)
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "guard_unavailable", err.Error())
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
 		return
 	}
-	msgID, _ := res["id"].(string)
-	updated, _ := s.customerPortal.MarkScheduledDispatched(principal.WorkspaceID, targetID, msgID)
+	updated, res, code, dispatchErr := s.dispatchClaimedScheduled(r.Context(), principal, found)
+	if dispatchErr != nil {
+		writeError(w, http.StatusServiceUnavailable, "guard_unavailable", dispatchErr.Error())
+		return
+	}
 	writeJSON(w, code, map[string]any{
 		"scheduled": updated,
 		"dispatch":  res,

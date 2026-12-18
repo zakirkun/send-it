@@ -13,6 +13,8 @@ class AdjudicatorConfig:
     llm_model: str = "gpt-4o-mini"
     request_timeout_seconds: float = 5.0
     internal_token: str = ""
+    nats_url: str = ""
+    nats_quarantine_subject: str = "sendit.guard.quarantine"
 
     @classmethod
     def from_env(cls) -> "AdjudicatorConfig":
@@ -34,4 +36,7 @@ class AdjudicatorConfig:
             llm_model=os.getenv("LLM_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini",
             request_timeout_seconds=timeout,
             internal_token=os.getenv("INTERNAL_ADJUDICATOR_TOKEN", "").strip(),
+            nats_url=os.getenv("NATS_URL", "").strip(),
+            nats_quarantine_subject=os.getenv("NATS_QUARANTINE_SUBJECT", "sendit.guard.quarantine").strip()
+            or "sendit.guard.quarantine",
         )

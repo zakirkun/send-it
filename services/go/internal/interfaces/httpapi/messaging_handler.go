@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/send-it/sendit-core/internal/application/dto"
+	"github.com/send-it/sendit-core/internal/infrastructure/analytics"
+	"github.com/send-it/sendit-core/internal/infrastructure/bus"
 	"github.com/send-it/sendit-core/internal/infrastructure/dns"
 	"github.com/send-it/sendit-core/internal/infrastructure/guard"
 	"github.com/send-it/sendit-core/internal/infrastructure/mta"
@@ -353,6 +355,33 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 		}
 	}
 
+	// Enforce Enterprise Data Residency ZeroRetentionOTPs policy (S4-12)
+	if resCfg := s.enterprise.GetResidency(principal.WorkspaceID); resCfg.ZeroRetentionOTPs &&
+		strings.Contains(strings.ToLower(req.Stream), "otp") {
+		req.Options.ZeroBodyRetention = true
+	}
+
+	// Enforce Billing Standing, Free-Plan Hard Cap (3,000/mo), and FinOps SpendCapPolicy (S4-05, S4-08)
+	if allowed, billReason := s.billing.CheckSendQuota(principal.WorkspaceID, int64(len(req.To))); !allowed {
+		return map[string]any{
+			"error": map[string]any{
+				"code":    "billing_quota_blocked",
+				"message": billReason,
+			},
+		}, http.StatusPaymentRequired, nil
+	}
+	sub := s.billing.GetSubscription(principal.WorkspaceID)
+	usage := s.billing.GetUsage(principal.WorkspaceID)
+	plan := s.billing.GetPlan(sub.PlanCode)
+	if capBlocked, capReason := s.finopsStudio.CheckSpendCap(principal.WorkspaceID, streamType, plan, sub, usage); capBlocked {
+		return map[string]any{
+			"error": map[string]any{
+				"code":    "spend_cap_reached",
+				"message": capReason,
+			},
+		}, http.StatusPaymentRequired, nil
+	}
+
 	// Emergency Kill Switch Gate
 	ksBlocked, ksKey, ksReason, forceSESFailover := s.governance.CheckSendAllowed(streamType, req.To)
 	if ksBlocked {
@@ -384,7 +413,27 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 		return nil, http.StatusServiceUnavailable, err
 	}
 
-	// Guard Policy Studio: live shadow (dry-run) logging & enforced custom policy rules
+	// Guard Policy Studio: live shadow (dry-run) logging, custom thresholds & enforced custom rules (S4-05)
+	thresholds := s.governance.GetThresholds()
+	if verdict.Verdict == "pass" {
+		if thresholds.BlockSpamScore > 0 && verdict.SpamScore >= thresholds.BlockSpamScore {
+			verdict.Verdict = "block"
+			verdict.Grade = "F"
+			verdict.TriggerLayer = "L3_policy_threshold"
+		} else if thresholds.BlockAIPhish > 0 && verdict.AIPhishScore >= thresholds.BlockAIPhish {
+			verdict.Verdict = "block"
+			verdict.Grade = "F"
+			verdict.TriggerLayer = "L4_policy_threshold"
+		} else if thresholds.QuarantineSpamScore > 0 && verdict.SpamScore >= thresholds.QuarantineSpamScore {
+			verdict.Verdict = "quarantine"
+			verdict.Grade = "D"
+			verdict.TriggerLayer = "L3_policy_threshold"
+		} else if thresholds.QuarantineAIPhish > 0 && verdict.AIPhishScore >= thresholds.QuarantineAIPhish {
+			verdict.Verdict = "quarantine"
+			verdict.Grade = "D"
+			verdict.TriggerLayer = "L4_policy_threshold"
+		}
+	}
 	ruleEval := s.governance.EvaluateCustomRules(principal.WorkspaceID, req.From, req.Subject, req.Text, req.HTML)
 	if ruleEval.MatchedEnforce {
 		verdict.SpamScore += ruleEval.ScoreBoost
@@ -399,10 +448,29 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 		}
 	}
 
+	// Allocate dedicated/shared IP Pool honoring 30-day warmup caps & forward routing headers to KumoMTA (S2-12)
+	firstISP := "other"
+	if len(req.To) > 0 {
+		firstISP = analytics.ClassifyISP(extractSenderDomain(req.To[0]))
+	}
+	ipAlloc := s.ipPools.AllocateForWorkspace(principal.WorkspaceID, streamType, firstISP)
+	if req.Headers == nil {
+		req.Headers = make(map[string]string)
+	}
+	req.Headers["X-SendIt-Workspace-ID"] = principal.WorkspaceID
+	req.Headers["X-SendIt-Pool"] = ipAlloc.PoolName
+	req.Headers["X-SendIt-Egress-IP"] = ipAlloc.SelectedIP
+	if forceSESFailover {
+		req.Headers["X-SendIt-Force-SES"] = "true"
+	}
+
 	msgID := messaging.NewMessageID()
 	backend := s.mailer.Driver()
 	if backend == mta.DriverNoop {
-		backend = "kumomta"
+		backend = ipAlloc.Backend
+		if backend == "" {
+			backend = "kumomta"
+		}
 	}
 	if forceSESFailover {
 		backend = "aws_ses_failover"
@@ -517,6 +585,19 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 			"quarantine_id": qItem.ID,
 			"trigger_layer": verdict.TriggerLayer,
 		})
+		if s.eventBus != nil && s.eventBus.Enabled() {
+			syms := make([]string, 0, len(verdict.TriggeredSymbols))
+			for _, sym := range verdict.TriggeredSymbols {
+				syms = append(syms, sym.Name)
+			}
+			_ = s.eventBus.PublishQuarantine(ctx, bus.QuarantineEvent{
+				QuarantineID: qItem.ID, MessageID: msgID, WorkspaceID: principal.WorkspaceID,
+				TrustTier: principal.TrustTier, From: req.From, To: req.To,
+				Subject: req.Subject, TextBody: qText, HTMLBody: qHTML,
+				SpamScore: verdict.SpamScore, AIPhishScore: verdict.AIPhishScore,
+				ThreatCategory: verdict.AIThreatCategory, TriggeredSymbols: syms,
+			})
+		}
 		return map[string]any{
 			"id":            msgID,
 			"quarantine_id": qItem.ID,
@@ -544,6 +625,41 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 		s.billing.RecordUsage(principal.WorkspaceID, "mkt", int64(len(req.To)))
 	} else {
 		s.billing.RecordUsage(principal.WorkspaceID, "tx", int64(len(req.To)))
+	}
+	// Update live deliverability denominator & Contact 360° sent telemetry (S4-07, S4-12)
+	s.deliverability.RecordDelivery(principal.WorkspaceID, len(req.To))
+	for _, rcpt := range req.To {
+		_, _ = s.engagement.RecordEngagementEvent(principal.WorkspaceID, rcpt, "", "sent", "Message "+msgID)
+	}
+	// Stream async ClickHouse OLAP email & guard audit events (S5-01, S5-03)
+	if s.analytics != nil && s.analytics.Enabled() {
+		syms := make([]string, 0, len(verdict.TriggeredSymbols))
+		for _, sym := range verdict.TriggeredSymbols {
+			syms = append(syms, sym.Name)
+		}
+		var malware uint8
+		if verdict.MalwareDetected {
+			malware = 1
+		}
+		s.analytics.EnqueueGuardAudit(analytics.GuardAuditRow{
+			AuditID: "aud_" + msgID, MessageID: msgID, WorkspaceID: principal.WorkspaceID,
+			StreamType: streamType, TrustTier: principal.TrustTier, GuardMode: verdict.EffectiveMode,
+			Verdict: verdict.Verdict, L3RspamdScore: float32(verdict.SpamScore),
+			L3ThreatURLHits: uint16(verdict.ThreatURLHits), L3MalwareHit: malware,
+			L4AIPhishScore: float32(verdict.AIPhishScore), L4ThreatCategory: verdict.AIThreatCategory,
+			TriggeredSymbols: syms, TotalLatencyMs: uint16(verdict.LatencyMS),
+		})
+		senderDom := extractSenderDomain(req.From)
+		for _, rcpt := range req.To {
+			rcptDom := extractSenderDomain(rcpt)
+			s.analytics.EnqueueEmailEvent(analytics.EmailEventRow{
+				EventID: "evt_" + msgID, MessageID: msgID, WorkspaceID: principal.WorkspaceID,
+				StreamType: streamType, DomainName: senderDom,
+				RecipientHash: analytics.HashEmailSHA256(rcpt), RecipientDomain: rcptDom,
+				RecipientISP: analytics.ClassifyISP(rcptDom), EventType: "accepted",
+				DeliveryBackend: backend, EgressIP: ipAlloc.SelectedIP,
+			})
+		}
 	}
 	if s.mailer.Driver() != mta.DriverNoop {
 		go s.dispatchNative(msgID, principal.WorkspaceID, req.Stream, principal.TrustTier, req.From, req.To, req.Subject, req.Text, req.HTML, req.Headers)

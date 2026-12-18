@@ -74,8 +74,15 @@ impl InMemorySuppressionRepository {
         let role_prefixes = ROLE_PREFIXES.iter().map(|s| s.to_string()).collect();
 
         let mut initial_suppressions = HashSet::new();
-        initial_suppressions.insert("global:spamtrap@invalid.send-it.test".to_string());
-        initial_suppressions.insert("global:bounced@invalid.send-it.test".to_string());
+        // Gate synthetic .test suppressions behind cfg(test) or explicit SENDIT_ENV=development (S3-08).
+        let seed_dev = cfg!(test)
+            || std::env::var("SENDIT_ENV")
+                .map(|v| v.eq_ignore_ascii_case("development"))
+                .unwrap_or(false);
+        if seed_dev {
+            initial_suppressions.insert("global:spamtrap@invalid.send-it.test".to_string());
+            initial_suppressions.insert("global:bounced@invalid.send-it.test".to_string());
+        }
 
         Self {
             dea_domains,

@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // IsDevMode returns true ONLY during `go test` runs or when SENDIT_ENV=development is explicitly set.
@@ -29,15 +31,73 @@ func DevSeedsEnabled() bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv("SENDIT_DISABLE_DEV_SEEDS")), "true")
 }
 
+// DataStoresConfig holds shared datastore, cache, event bus, and OLAP settings for all Go services.
+type DataStoresConfig struct {
+	DatabaseURL        string
+	PGAutoMigrate      bool
+	PGMigrationsDir    string
+	ValkeyURL          string
+	NATSURL            string
+	ClickHouseURL      string
+	ClickHouseUser     string
+	ClickHousePassword string
+	ClickHouseDB       string
+	StateFilePath      string
+	WorkerTickInterval time.Duration
+}
+
+// LoadDataStoresConfig loads shared PostgreSQL, Valkey, NATS, ClickHouse, and file fallback settings.
+func LoadDataStoresConfig() DataStoresConfig {
+	dataFile := strings.TrimSpace(os.Getenv("SENDIT_DATA_FILE"))
+	if dataFile == "" {
+		dataFile = strings.TrimSpace(os.Getenv("SENDIT_STATE_FILE"))
+	}
+	valkeyURL := strings.TrimSpace(os.Getenv("VALKEY_URL"))
+	if valkeyURL == "" {
+		valkeyURL = strings.TrimSpace(os.Getenv("REDIS_URL"))
+	}
+	pgAutoMigrate := true
+	if raw := strings.TrimSpace(os.Getenv("PG_AUTO_MIGRATE")); raw != "" {
+		pgAutoMigrate = strings.EqualFold(raw, "true") || raw == "1"
+	}
+	migDir := strings.TrimSpace(os.Getenv("PG_MIGRATIONS_DIR"))
+	if migDir == "" {
+		migDir = "infra/migrations/postgres"
+	}
+	chDB := strings.TrimSpace(os.Getenv("CLICKHOUSE_DB"))
+	if chDB == "" {
+		chDB = "sendit"
+	}
+	tick := 5 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("WORKER_TICK_SECONDS")); raw != "" {
+		if secs, err := strconv.Atoi(raw); err == nil && secs >= 1 && secs <= 300 {
+			tick = time.Duration(secs) * time.Second
+		}
+	}
+	return DataStoresConfig{
+		DatabaseURL:        strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		PGAutoMigrate:      pgAutoMigrate,
+		PGMigrationsDir:    migDir,
+		ValkeyURL:          valkeyURL,
+		NATSURL:            strings.TrimSpace(os.Getenv("NATS_URL")),
+		ClickHouseURL:      strings.TrimRight(strings.TrimSpace(os.Getenv("CLICKHOUSE_URL")), "/"),
+		ClickHouseUser:     strings.TrimSpace(os.Getenv("CLICKHOUSE_USER")),
+		ClickHousePassword: strings.TrimSpace(os.Getenv("CLICKHOUSE_PASSWORD")),
+		ClickHouseDB:       chDB,
+		StateFilePath:      dataFile,
+		WorkerTickInterval: tick,
+	}
+}
+
 // IngestConfig holds typed runtime configuration for the HTTP Ingest API service.
 type IngestConfig struct {
+	DataStoresConfig
 	SendItEnv                string
 	ListenAddr               string
 	GuardEngineURL           string
 	InternalGuardToken       string
 	AIAdjudicatorURL         string
 	InternalAdjudicatorToken string
-	StateFilePath            string
 	MailHostname             string
 	AdminSessionSecret       string
 	UserSessionSecret        string
@@ -51,6 +111,7 @@ type IngestConfig struct {
 
 // LoadIngestConfig reads Ingest API configuration from environment variables with safe defaults.
 func LoadIngestConfig() IngestConfig {
+	ds := LoadDataStoresConfig()
 	listenAddr := strings.TrimSpace(os.Getenv("INGEST_API_ADDR"))
 	if listenAddr == "" {
 		listenAddr = ":8080"
@@ -63,10 +124,6 @@ func LoadIngestConfig() IngestConfig {
 	if publicBase == "" {
 		publicBase = "http://localhost:8080"
 	}
-	dataFile := strings.TrimSpace(os.Getenv("SENDIT_DATA_FILE"))
-	if dataFile == "" {
-		dataFile = strings.TrimSpace(os.Getenv("SENDIT_STATE_FILE"))
-	}
 	var allowedOrigins []string
 	for _, raw := range strings.Split(os.Getenv("ALLOWED_CORS_ORIGINS"), ",") {
 		if trimmed := strings.TrimSpace(raw); trimmed != "" {
@@ -74,13 +131,13 @@ func LoadIngestConfig() IngestConfig {
 		}
 	}
 	return IngestConfig{
+		DataStoresConfig:         ds,
 		SendItEnv:                strings.TrimSpace(os.Getenv("SENDIT_ENV")),
 		ListenAddr:               listenAddr,
 		GuardEngineURL:           guardURL,
 		InternalGuardToken:       strings.TrimSpace(os.Getenv("INTERNAL_GUARD_TOKEN")),
 		AIAdjudicatorURL:         strings.TrimRight(strings.TrimSpace(os.Getenv("AI_ADJUDICATOR_URL")), "/"),
 		InternalAdjudicatorToken: strings.TrimSpace(os.Getenv("INTERNAL_ADJUDICATOR_TOKEN")),
-		StateFilePath:            dataFile,
 		MailHostname:             strings.TrimSpace(os.Getenv("MAIL_HOSTNAME")),
 		AdminSessionSecret:       strings.TrimSpace(os.Getenv("ADMIN_SESSION_SECRET")),
 		UserSessionSecret:        strings.TrimSpace(os.Getenv("USER_SESSION_SECRET")),
@@ -122,18 +179,21 @@ func (c IngestConfig) ValidateProduction() error {
 
 // SMTPConfig holds typed runtime configuration for the SMTP Submission Ingress service.
 type SMTPConfig struct {
-	ListenAddr         string
-	ImplicitTLSAddr    string
-	GuardEngineURL     string
-	InternalGuardToken string
-	MailHostname       string
-	TLSCertPath        string
-	TLSKeyPath         string
-	RequireTLS         bool
+	DataStoresConfig
+	ListenAddr            string
+	ImplicitTLSAddr       string
+	GuardEngineURL        string
+	InternalGuardToken    string
+	MailHostname          string
+	TLSCertPath           string
+	TLSKeyPath            string
+	RequireTLS            bool
+	EnforceDomainApproval bool
 }
 
 // LoadSMTPConfig reads SMTP Ingress configuration and fails closed when TLS is required without cert/key.
 func LoadSMTPConfig() (SMTPConfig, error) {
+	ds := LoadDataStoresConfig()
 	listenAddr := strings.TrimSpace(os.Getenv("SMTP_INGRESS_ADDR"))
 	if listenAddr == "" {
 		listenAddr = ":2525"
@@ -162,13 +222,15 @@ func LoadSMTPConfig() (SMTPConfig, error) {
 	}
 
 	return SMTPConfig{
-		ListenAddr:         listenAddr,
-		ImplicitTLSAddr:    implicitTLSAddr,
-		GuardEngineURL:     guardURL,
-		InternalGuardToken: strings.TrimSpace(os.Getenv("INTERNAL_GUARD_TOKEN")),
-		MailHostname:       hostname,
-		TLSCertPath:        certFile,
-		TLSKeyPath:         keyFile,
-		RequireTLS:         requireTLS,
+		DataStoresConfig:      ds,
+		ListenAddr:            listenAddr,
+		ImplicitTLSAddr:       implicitTLSAddr,
+		GuardEngineURL:        guardURL,
+		InternalGuardToken:    strings.TrimSpace(os.Getenv("INTERNAL_GUARD_TOKEN")),
+		MailHostname:          hostname,
+		TLSCertPath:           certFile,
+		TLSKeyPath:            keyFile,
+		RequireTLS:            requireTLS,
+		EnforceDomainApproval: strings.EqualFold(strings.TrimSpace(os.Getenv("ENFORCE_DOMAIN_APPROVAL")), "true"),
 	}, nil
 }

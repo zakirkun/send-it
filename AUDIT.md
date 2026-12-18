@@ -3,8 +3,8 @@
 **Audit Date:** 2026-12-18  
 **Scope:** Full polyglot repository — Go (`services/go`: `ingest-api`, `smtp-ingress`, 21 modules, infrastructure, HTTP/SMTP interfaces), Rust (`services/rust/guard-engine`), Python (`services/python/ai-adjudicator`), Next.js 15 Frontend (`apps/web`), Infrastructure (`infra/`: Docker Compose, KumoMTA Lua, Rspamd, PostgreSQL/ClickHouse migrations, Native Linux installer, Postfix, systemd, sysctl), Scripts (`scripts/`), SDKs (`sdks/go`, `sdks/typescript`), OpenAPI (`docs/openapi.yaml`), and product commitments (`PRODUCT.md`, `docs/PRD.md`, `docs/ERD.md`, `docs/STACK.md`).
 
-> **Production Readiness Verdict:** **NOT PRODUCTION READY (MVP / Prototype Stage — Sprint 0 Hardening Completed).**  
-> **Sprint 0 Update (2026-12-18):** Completed Sprint 0 Security & Correctness Stop-the-Bleed (`35` checklist items fully resolved `[x]` and `6` partial items hardened in Go, Rust, Python, and Next.js 15). Verified green across `go test -race ./...`, `.\scripts\build-linux.ps1`, `sdks/go`, Rust `cargo check --tests`, Python `unittest` (7/7), and Next.js `pnpm run build`. Remaining production gaps (Sprint 1 persistence/workers, Sprint 2 live policy enforcement/ONNX/ClamAV/KumoMTA/payments, Sprint 3 EN+ID i18n/SDKs/CI) remain tracked below.
+> **Production Readiness Verdict:** **STAGING / PRE-PRODUCTION READY (Sprints 0, 1 & 2 Completed; Sprint 3 Frontend/SDK/CI Remaining).**  
+> **Sprint 0 + Sprint 1 + Sprint 2 Update (2026-12-18):** Completed Sprint 0 (Security Stop-the-Bleed), Sprint 1 (PostgreSQL `pgx/v5` + migrations `001`–`006`, Valkey GCRA/PubSub, NATS JetStream, ClickHouse OLAP `001`–`002` + batch writer, unified `ingest-api` & `smtp-ingress`, background workers & bounded webhook pool), and Sprint 2 (live `SpendCapPolicy`/`QuotaOverride`/`GuardThresholds`/Free hard-stop enforcement, IP pool routing, KumoMTA Lua + admin API + delivery/bounce webhook, Native Linux installer/Postfix/systemd fixes, hardened `mta.Mailer`, Rust Rspamd MIME/GCRA, Python NATS consumer + `httpx`, campaign preflight/AB/click-rewrite, deliverability circuit-breaker auto-freeze, and idempotent payment webhook settlement). Sprint 3 (bilingual EN+ID console parity, remaining UI wiring, public landing/pricing, buildable typed Go/TS SDKs, CI/CD + Dependabot) remains tracked below.
 
 ---
 
@@ -110,7 +110,7 @@
   - **Finding:** Passkey enrollment accepts plain `{label, transports}` with no `navigator.credentials.create`, no challenge/RPID/origin verification, no CBOR/COSE attestation, hardcoded YubiKey AAGUID, and no login/step-up assertion flow.
   - **Fix:** Implement real WebAuthn registration & assertion flows (challenge store + COSE verification + sign-count check + `@simplewebauthn/browser`), or explicitly flag as stub until ready.
 
-- [ ] **S1-16 `[BUG]` Fail-Open Payment Webhooks (Midtrans / Stripe) & Weak Stripe Signature Handling** *(Partially resolved in Sprint 0: fail-closed HTTP 503 when webhook secrets unset + 5-min replay tolerance & multi-`v1` signatures in `VerifyStripeSignature`; live subscription/invoice settlement tracked with `S4-08` in Sprint 2)*
+- [x] **S1-16 `[BUG]` Fail-Open Payment Webhooks (Midtrans / Stripe) & Weak Stripe Signature Handling** *(Resolved in Sprint 0 & Sprint 2: fail-closed HTTP 503 when secrets unset, 5-min replay tolerance + multi-`v1` signatures, and live idempotent `ApplyPaymentWebhook` subscription upgrade & `chargeback_frozen` settlement; regression tested)*
   - **Location:** `services/go/internal/interfaces/httpapi/marketing_billing_handler.go:511-537`, `modules/billing/service.go:223-295`
   - **Finding:** Both payment webhook endpoints skip signature verification completely when `MIDTRANS_SERVER_KEY` / `STRIPE_WEBHOOK_SECRET` are unset, and return `{"received":true}` without updating any subscription/invoice. `VerifyStripeSignature` has no replay-window timestamp check and breaks during multi-`v1` key rotation.
   - **Fix:** Fail closed (`500`/`401`) when webhook secrets are missing; enforce 5-minute timestamp tolerance and multi-`v1` verification; wire real subscription/invoice state transitions with idempotency.
@@ -168,19 +168,19 @@
   - **Finding:** `canonicalizeBodyRelaxed` hashes `"\r\n"` instead of `""` for empty bodies (RFC 6376 §3.4.4 violation); `strings.Fields` mutates Unicode whitespace instead of ASCII `SP`/`HTAB` only; duplicate headers are signed top-to-bottom instead of bottom-to-top; `DKIM-Signature` is emitted unfolded (>998 chars).
   - **Fix:** Fix relaxed empty-body & WSP canonicalization, sign duplicates bottom-to-top, oversign `from/subject/to/date`, fold `DKIM-Signature` lines, and verify `bh=` in tests.
 
-- [ ] **S2-07 `[BUG]` KumoMTA `init.lua` Open Relay + Invalid Lua Config Schema (Runtime Crash)**
+- [x] **S2-07 `[BUG]` KumoMTA `init.lua` Open Relay + Invalid Lua Config Schema (Runtime Crash)** *(Resolved in Sprint 2: restricted `listen`/`relay_hosts` to loopback/internal CIDRs, moved TLS & `KeySource` SMTP AUTH into `get_egress_path_config`, added per-workspace tenant metadata & HTTP log hook)*
   - **Location:** `infra/kumomta/init.lua:7-10, 46-55, 62-69`
   - **Finding:** Binds `0.0.0.0:2526` with `relay_hosts = { '0.0.0.0/0' }` (open SMTP relay). Places `enable_tls`, `smtp_auth_plain_username`, and raw string `smtp_auth_plain_password` inside `kumo.make_queue_config { protocol = { smtp = ... } }` instead of `get_egress_path_config` (`kumo.make_egress_path` with `KeySource` table) — failing KumoMTA schema deserialization for both AWS SES and Mailpit.
   - **Fix:** Restrict `listen`/`relay_hosts` to loopback/internal CIDR; move TLS/AUTH into `get_egress_path_config` using `KeySource`.
 
-- [ ] **S2-08 `[BUG]` Native Linux Installer, Postfix Driver & Systemd Units Fail Out-of-the-Box**
+- [x] **S2-08 `[BUG]` Native Linux Installer, Postfix Driver & Systemd Units Fail Out-of-the-Box** *(Resolved in Sprint 2: certbot deploy-hook copying TLS certs to `/etc/send-it/tls` `0640`, Debian 12 + Ubuntu 24 KumoMTA repos, loopback Postfix SMTP compatible with `NoNewPrivileges=true`, `sendit-ai-adjudicator.service`, `redis-server.service`, and complete `send-it.env.example` with generated 32-byte secrets)*
   - **Location:** `infra/linux/install-native-linux.sh:91-114, 128-140, 154-175`, `infra/linux/postfix/main.cf.tmpl:35-44`, `infra/linux/systemd/sendit-{ingest-api,smtp-ingress,guard-engine}.service`, `infra/linux/send-it.env.example:1-42`
   - **Finding:** (a) Let's Encrypt `privkey.pem` (`root:root 0600`) is unreadable by `User=sendit`; missing `/etc/letsencrypt` crashes systemd with `status=226/NAMESPACE`. (b) Postfix `main.cf.tmpl` requires OpenDKIM (`:8891`) + Rspamd (`:11332`) with `milter_default_action = tempfail`, neither configured by the installer; `NoNewPrivileges=true` + `ProtectSystem=strict` breaks setgid `postdrop` for `/usr/sbin/sendmail`. (c) Installer never checks `dist/linux-amd64/sendit-guard-engine`, skips Debian 12 KumoMTA repo, omits `ai-adjudicator`, waits on nonexistent `valkey-server.service`, opens wrong UFW ports, and `send-it.env.example` omits `SENDIT_ENV=production` & all required secrets.
   - **Fix:** Add certbot deploy-hook copying certs (`root:sendit 0640`) to `/etc/send-it/tls/`; submit to Postfix via loopback SMTP or configure OpenDKIM/Rspamd properly; issue certs before starting Postfix; package & verify all 4 service binaries/units; complete `send-it.env.example`.
 
 ### P1 — High
 
-- [ ] **S2-09 `[BUG]` `[NOT WIRED]` SMTP Ingress Bypasses IP Allowlists, Scopes, Rate Limits, Kill Switches, Domain Gate, Billing & Logs**
+- [x] **S2-09 `[BUG]` `[NOT WIRED]` SMTP Ingress Bypasses IP Allowlists, Scopes, Rate Limits, Kill Switches, Domain Gate, Billing & Logs** *(Resolved in Sprint 1: unified `smtp-ingress` with shared `StateBackend`/Valkey/NATS/ClickHouse enforcing kill switches, freeze, distributed GCRA, domain approval, billing standing/usage, local suppressions, message logging, `AUTH PLAIN`/`AUTH LOGIN`, `KeyType`/CIDR/scope checks)*
   - **Location:** `services/go/internal/interfaces/smtpapi/server.go:115-129, 189-199`, `application/usecase/smtp_submission_usecase.go:41-128`, `cmd/smtp-ingress/main.go:47-59`
   - **Finding:** `smtp-ingress` never checks `AllowsRemoteAddr`, `HasScope("emails:send")`, `KeyType`, GCRA rate limits, kill switches (`pause_all_outbound`), workspace freeze, domain approval, spend caps, or billing usage, ignores 2-step `AUTH PLAIN`/`AUTH LOGIN`, has no failed-auth throttle, and trusts client `X-SendIt-Guard-Mode` headers.
   - **Fix:** Enforce full auth/CIDR/scope/rate-limit/kill-switch/freeze/domain/billing pipeline via shared state; strip untrusted `X-SendIt-*` headers; support 2-step `AUTH PLAIN` & `AUTH LOGIN`.
@@ -190,22 +190,22 @@
   - **Finding:** DKIM check never compares `p=` against `s1PubB64`; Return-Path passes on any `v=spf1` record; CNAME check uses substring `Contains` (spoofable by `return.send-it.io.evil.com`); `SubmitForReview` skips `d.IsVerified`; `AdminApprove` permits cross-tenant duplicate live domains; RSA-2048 keys are generated before duplicate check (CPU DoS); `CustomSelector` is unvalidated; shallow struct copies race on `Records`/`History` slices.
   - **Fix:** Verify exact `p=` & CNAME targets; enforce unique live domain ownership & `d.IsVerified`; validate domain/selector syntax before keygen; deep-clone returned domains.
 
-- [ ] **S2-11 `[BUG]` `mta.Mailer` Header Injection, Missing Attachments/Encoding, Silent `StartTLS` Drop & Partial-Delivery Loss**
+- [x] **S2-11 `[BUG]` `mta.Mailer` Header Injection, Missing Attachments/Encoding, Silent `StartTLS` Drop & Partial-Delivery Loss** *(Resolved in Sprint 2: RFC 5322 header validation, CRLF normalization, RFC 2047 UTF-8 subject encoding, base64 attachment MIME support, Null MX rejection, partial `RCPT TO` acceptance, `StartTLS` error propagation + `ctx.Deadline()`, SMTP AUTH support, and refusing silent `DriverNoop` in production)*
   - **Location:** `services/go/internal/infrastructure/mta/mailer.go:64-73, 170, 217-278, 309-455`
   - **Finding:** `sanitizeHeader` doesn't strip `:` in field names; `buildRFC5322` lacks CRLF normalization, `quoted-printable`/`base64`, RFC 2047 subject encoding, and attachment support; `resolveMXHosts` falls back to A/AAAA on Null MX or DNS errors; single `RCPT TO` failure aborts all domain recipients; `sendViaLocalSMTP` swallows `StartTLS` errors, ignores `ctx.Deadline()`, and has no SMTP AUTH (AWS SES creds unwired) or retry spool; `NewFromEnv` silently defaults to `DriverNoop`.
   - **Fix:** Strictly validate header names; implement full MIME/attachment builder; respect Null MX & partial recipient results; propagate `StartTLS` & deadlines; add SMTP AUTH + durable NATS/KumoMTA spool; refuse silent `DriverNoop` in production.
 
-- [ ] **S2-12 `[NOT WIRED]` Dedicated IP Routing, Warmup Caps, `AssignedPool`, & Emergency AWS SES Failover Unwired**
+- [x] **S2-12 `[NOT WIRED]` Dedicated IP Routing, Warmup Caps, `AssignedPool`, & Emergency AWS SES Failover Unwired** *(Resolved in Sprint 2: wired `ippool.AllocateForWorkspace()` per send forwarding `X-SendIt-Workspace-ID`/`X-SendIt-Pool`/`X-SendIt-Egress-IP`/`X-SendIt-Force-SES` to KumoMTA `init.lua`, plus live `POST /v1/internal/kumomta/events` delivery/bounce receiver)*
   - **Location:** `services/go/internal/modules/ippool/service.go:194-236`, `interfaces/httpapi/messaging_handler.go:367-375, 526-554`, `infra/kumomta/init.lua:30-77`
   - **Finding:** `ippool.AllocateForSend()` has **zero callers**. `forceSESFailover` and `domain.AssignedPool` never reach `mta.Mailer` or KumoMTA headers; `init.lua` collapses all workspaces in a tier into one queue (`tenant = tier`), never reads `/v1/ip-pools/kumomta-config`, and has no delivery/bounce log webhook back to Send-It.
   - **Fix:** Call `AllocateForSend()` per send; forward `X-SendIt-Workspace-ID`, `X-SendIt-Pool`, `X-SendIt-Egress-IP`, and `X-SendIt-Force-SES` headers to KumoMTA; wire KumoMTA TSA shaping & bounce/delivery webhook hooks.
 
-- [ ] **S2-13 `[BUG]` `smtpapi.HandleConn` TLS `close_notify` Leak, Static 2-Min Deadline, Nil Logger Panic & No Graceful Shutdown**
+- [x] **S2-13 `[BUG]` `smtpapi.HandleConn` TLS `close_notify` Leak, Static 2-Min Deadline, Nil Logger Panic & No Graceful Shutdown** *(Resolved in Sprint 0 & Sprint 1: `activeConn.Close()`, per-command idle deadline refresh, recipient/connection caps, `signal.NotifyContext` drain & state flush, HTTP timeouts, and `GetCertificate` zero-downtime TLS hot-reload)*
   - **Location:** `services/go/internal/interfaces/smtpapi/server.go:51-54, 102-109, 144-160`, `cmd/smtp-ingress/main.go:61-99`, `cmd/ingest-api/main.go:35-51`
   - **Finding:** `defer conn.Close()` skips TLS `close_notify`; session deadline never refreshes per command; nil logger panics; `rcptTo` is uncapped; pre-STARTTLS buffered bytes aren't rejected; neither binary handles `SIGINT`/`SIGTERM`, caps connections, backs off on `Accept` errors, or hot-reloads TLS certs.
   - **Fix:** Close `activeConn`; refresh per-command idle deadline; cap recipients & concurrent connections; add `signal.NotifyContext` graceful shutdown, HTTP timeouts, and `GetCertificate` TLS hot-reload.
 
-- [ ] **S2-14 `[BUG]` `dns.InspectDomain` DMARC `sp=` Confusion & `verifier` Greylisting Misclassification / Socket Leak**
+- [x] **S2-14 `[BUG]` `dns.InspectDomain` DMARC `sp=` Confusion & `verifier` Greylisting Misclassification / Socket Leak** *(Resolved in Sprint 0 & Sprint 2: `dns.ParseDMARCRecord` `;` tag parsing separating apex `p=` from `sp=`, SPF `-all` fail check, Null MX check, and `verifier` 4xx greylisting -> `"unknown"` + `defer client.Close()`; unit tested)*
   - **Location:** `services/go/internal/infrastructure/dns/auditor.go:42-73`, `modules/verifier/service.go:120-129, 149-168, 184-227`
   - **Finding:** `strings.Contains(lower, "p=reject")` matches `sp=reject` even when apex policy is `p=none`; SPF passes on `v=spf1 -all`; `verifier` marks 4xx greylisting as `"undeliverable"` (score 98), leaks sockets when `Quit()` fails (missing `defer client.Close()`), and runs port-25 probes directly from `ingest-api`'s host IP.
   - **Fix:** Parse DMARC `;` tag pairs properly; classify 4xx SMTP probes as `"unknown"`; add `defer client.Close()` & `ctx.Deadline()`; isolate SMTP verification onto dedicated worker IPs with caching.
@@ -265,22 +265,22 @@
 
 ### P1 — High
 
-- [ ] **S3-07 `[BUG]` Rust -> Rspamd Broken Plain-Text MIME, CRLF Injection, 80ms Timeout & Silent Fail-Open**
+- [x] **S3-07 `[BUG]` Rust -> Rspamd Broken Plain-Text MIME, CRLF Injection, 80ms Timeout & Silent Fail-Open** *(Resolved in Sprint 2: sanitized `multipart/alternative` MIME with `Date`/`Message-ID`, 500ms timeout + warning logs, `groups_disabled = ["rbl"]` in `settings.conf`, plus `redis.conf` & `antivirus.conf`)*
   - **Location:** `services/rust/guard-engine/src/infrastructure/rspamd_spam_scanner.rs:54-56, 261-291`, `infra/rspamd/local.d/settings.conf:10, 35-39`
   - **Finding:** Sends raw HTML inside `Content-Type: text/plain` (disabling Rspamd HTML/URL parsers), omits `Date`/`Message-ID` (causing false penalties), doesn't sanitize CRLF in headers, uses an 80ms timeout with silent `None` fail-open and zero logs; `settings.conf` uses invalid symbol `RBL_CHECK` instead of `groups_disabled = ["rbl"]`.
   - **Fix:** Build valid sanitized `multipart/alternative` RFC 5322 MIME; increase timeout + log/metric degraded Rspamd; fix `settings.conf` symbol/group names and wire Rspamd to Valkey (`redis.conf`).
 
-- [ ] **S3-08 `[NOT IMPLEMENTED]` `[STUB]` Hardcoded Threat Intel (5 Hosts), Hardcoded DEA (20 Domains), Missing L2 MX & L3 DNS Auth**
+- [ ] **S3-08 `[NOT IMPLEMENTED]` `[STUB]` Hardcoded Threat Intel (5 Hosts), Hardcoded DEA (20 Domains), Missing L2 MX & L3 DNS Auth** *(Partially resolved in Sprint 2: gated `.test` suppressions behind `cfg(test)`/`SENDIT_ENV=development`; external URLhaus/PhishTank/50k DEA sync & Hickory DNS MX checks remain for future infra phase)*
   - **Location:** `services/rust/guard-engine/src/infrastructure/rspamd_spam_scanner.rs:18-25`, `memory_suppression_repository.rs:8-56, 77-78`
   - **Finding:** No live URLhaus/PhishTank/OpenPhish/Spamhaus DBL sync, no 50k DEA sync, `.test` suppressions seeded in prod, no Hickory DNS MX check in L2, no SPF/DKIM/DMARC alignment in L3.
   - **Fix:** Wire Valkey-backed threat-intel & DEA sync workers, add cached Hickory DNS MX + auth checks, gate `.test` seeds behind `#[cfg(test)]`.
 
-- [ ] **S3-09 `[BUG]` Rust Velocity Limiter Counts Calls (Not Recipients), Allows 2x Bursts, Leaks Memory & T3/T4 Skip Quarantine + >25MB Not Hard-Blocked**
+- [x] **S3-09 `[BUG]` Rust Velocity Limiter Counts Calls (Not Recipients), Allows 2x Bursts, Leaks Memory & T3/T4 Skip Quarantine + >25MB Not Hard-Blocked** *(Resolved in Sprint 0 & Sprint 2: smooth GCRA velocity limiter weighted by `to.len().max(1)` with stale eviction & fail-closed mutex, `Strict` quarantine on all tiers, and >25MB hard-block `+12.0`)*
   - **Location:** `services/rust/guard-engine/src/infrastructure/memory_velocity_limiter.rs:14, 32-51`, `src/domain/policy.rs:115-128`, `src/infrastructure/rspamd_spam_scanner.rs:242-251`
   - **Finding:** 1 request with 500 recipients consumes 1 velocity token; fixed 60s window allows 2x boundary bursts and never evicts workspaces; poisoned mutex fails open; T3/T4 skip quarantine even in `Strict` mode; >25MB attachments only add `+6.0` score (passing on T3/T4!).
   - **Fix:** Replace with Valkey GCRA Lua weighted by `to.len().max(1)`; allow `Strict` quarantine on all tiers; hard-block attachments >25MB.
 
-- [ ] **S3-10 `[NOT WIRED]` `[BUG]` Python `ai-adjudicator` Orphaned From Compose/Installer/Dev + Timeout Race + Silent Exception Swallowing + Unused `httpx`**
+- [x] **S3-10 `[NOT WIRED]` `[BUG]` Python `ai-adjudicator` Orphaned From Compose/Installer/Dev + Timeout Race + Silent Exception Swallowing + Unused `httpx`** *(Resolved in Sprint 1 & Sprint 2: wired into Compose, Native Linux installer, systemd, env templates, and NATS JetStream `NATSQuarantineConsumer`; switched to `httpx.Client` 5s timeout with OpenAI/Ollama/Gemini support & structured warning logs; unit tested)*
   - **Location:** `infra/docker-compose.yml`, `scripts/dev.ps1`, `infra/linux/install-native-linux.sh:154-158`, `services/python/ai-adjudicator/src/application/usecases/adjudicate_quarantine_usecase.py:31-33`, `openai_compatible_adjudicator.py:6, 35-64`, `config.py:14`, `requirements.txt:3`
   - **Finding:** Omitted from Compose, `dev.ps1`, `install-native-linux.sh`, and env templates (`AI_ADJUDICATOR_URL` always empty); no async NATS `guard.quarantine` consumer; `except Exception: pass` logs nothing; Go & Python both use 8s timeout (Go times out before Python fallback); installs `httpx` but uses blocking `urllib.request` with no scheme check (SSRF/`file://`); hardcodes OpenAI response shape (breaking Ollama/Gemini) and crashes on `null`/markdown JSON; Go omits `triggered_symbols`.
   - **Fix:** Wire `ai-adjudicator` into Compose, installer, `dev.ps1`, env files, and NATS consumer; switch to `httpx.AsyncClient` with 5s timeout (vs 10s Go), URL validation, logging, resilient JSON parsing, and `triggered_symbols` forwarding.
@@ -320,37 +320,37 @@
 
 ### P1 — High
 
-- [ ] **S4-03 `[NOT IMPLEMENTED]` Missing Background Worker for Scheduled Emails (`send_at`) + Double-Render & Zero-Retention Bugs**
+- [x] **S4-03 `[NOT IMPLEMENTED]` Missing Background Worker for Scheduled Emails (`send_at`) + Double-Render & Zero-Retention Bugs** *(Resolved in Sprint 1: background `ProcessDueScheduledEmails` worker with atomic `ClaimDueScheduled`, zero-body-retention guard, freeze/rate-limit enforcement, single template render, and accurate `dispatched`/`blocked`/`failed` outcomes; unit tested)*
   - **Location:** `services/go/internal/modules/customerportal/service.go:873-931`, `interfaces/httpapi/messaging_handler.go:210-250`, `customer_portal_handler.go:369-408`
   - **Finding:** Scheduled emails never fire automatically when `SendAt` arrives (manual `dispatch-now` only). `ScheduleEmail` stores plaintext bodies even on `ZeroBodyRetention` streams; `handleDispatchScheduledNow` skips `AutoFrozen`/rate-limit checks, re-renders templates a second time, and marks failed/422/503 sends as `"dispatched"`.
   - **Fix:** Add graceful background scheduler worker claiming due jobs atomically; enforce freeze/rate-limit/zero-retention rules; avoid double rendering; mark failed dispatches accurately.
 
-- [ ] **S4-04 `[NOT IMPLEMENTED]` Missing Background Runner for Delayed Drip Automation Steps**
+- [x] **S4-04 `[NOT IMPLEMENTED]` Missing Background Runner for Delayed Drip Automation Steps** *(Resolved in Sprint 1: persisted `DelayedStepJob` payloads, added background `ProcessDueAutomationJobs` worker updating parent `WorkflowRun.Steps`, validated non-negative `DelayMinutes`, and enforced freeze/rate-limit checks; unit tested)*
   - **Location:** `services/go/internal/modules/automation/service.go:152-192`, `interfaces/httpapi/automation_enterprise_handler.go:66-106`
   - **Finding:** Steps after a `delay` step are only recorded as `"scheduled"` and never executed (bodies aren't persisted). `handleTriggerAutomationEvent` skips freeze/rate-limit checks, uses unverified `no-reply@send-it.io`, and marks 403/503 sends as `"executed"`.
   - **Fix:** Persist delayed step jobs with payload/context and run a background dispatcher; enforce freeze/rate limits and record real outcomes.
 
-- [ ] **S4-05 `[NOT WIRED]` `SpendCapPolicy`, `QuotaOverride`, `workspace.DailyQuotaCap`, `GuardThresholds` & `FeatureFlag` Never Enforced**
+- [x] **S4-05 `[NOT WIRED]` `SpendCapPolicy`, `QuotaOverride`, `workspace.DailyQuotaCap`, `GuardThresholds` & `FeatureFlag` Never Enforced** *(Resolved in Sprint 2: enforced currency-matched `SpendCapPolicy`, active `QuotaOverride`, and `GuardThresholds` on live send & rate-limit paths; regression tested)*
   - **Location:** `services/go/internal/modules/finopsstudio/service.go:70-78, 358-444`, `modules/governance/service.go:48-69, 374-487`, `modules/workspace/service.go:13-94`, `interfaces/httpapi/messaging_handler.go:170-524`
   - **Finding:** All 5 governance/billing controls are stored/displayed only—none are evaluated during `POST /v1/emails`, `POST /v1/emails/batch`, or `POST /v1/campaigns/{id}/send`. `ComputeBillingForecast` also compares `total` vs `HardCapMinor` without checking `capPolicy.Currency == sub.Currency`.
   - **Fix:** Wire `SpendCapPolicy` (with currency validation), `GetActiveQuotaOverride`, `workspace` daily caps/status, `GuardThresholds`, and `EvaluateFlag` into live request handlers and rate limiters.
 
-- [ ] **S4-06 `[NOT IMPLEMENTED]` Proactive Workspace Alerts Never Auto-Evaluated & Non-Webhook Channels Simulated**
+- [x] **S4-06 `[NOT IMPLEMENTED]` Proactive Workspace Alerts Never Auto-Evaluated & Non-Webhook Channels Simulated** *(Resolved in Sprint 1: wired `EvaluateTrigger` with cooldown deduplication into `EvaluateProactiveAlerts` loop, webhook failure streaks, and deliverability circuit breakers with real HTTP/Slack/Discord, Telegram Bot API, and MTA email transports; unit tested)*
   - **Location:** `services/go/internal/modules/engagement/service.go:580-700`, `interfaces/httpapi/deliverability_inbound_handler.go:167-208`
   - **Finding:** Only manual `POST /v1/alerts/{id}/test` runs; none of the 6 triggers evaluate on live bounces, complaints, DNS drift, webhook streaks, quota spikes, or circuit breakers. `slack` `#channel`, `email`, and `telegram` targets only log `Status: "simulated"`.
   - **Fix:** Wire `EvaluateAndDispatch` with cooldown deduplication into live event paths and implement real email/Telegram/Slack transports.
 
-- [ ] **S4-07 `[NOT WIRED]` Contact Engagement Auto-Tracking, Preference Topics/Pause, & Auto-Sunset Bugs**
+- [x] **S4-07 `[NOT WIRED]` Contact Engagement Auto-Tracking, Preference Topics/Pause, & Auto-Sunset Bugs** *(Resolved in Sprint 2: auto-recorded Contact 360° events on send/open/click, enforced preference opt-out/pause in campaigns, cleared `"unsubscribe"` suppressions on re-subscribe, fixed `RunAutoSunset` `sp.Enabled` + decay, and wired daily sunset sweeps; unit tested)*
   - **Location:** `services/go/internal/modules/engagement/service.go:344-413, 453-576`, `interfaces/httpapi/marketing_billing_handler.go:346-446`, `engagement_alerts_handler.go:118-126`
   - **Finding:** Opens/clicks/sends never auto-update Contact 360° scores; subscriber topic opt-outs & 30-day pauses are ignored during broadcasts; re-subscribing never removes suppressions; `RunAutoSunset` has no cron, runs even when `sp.Enabled == false`, and uses stale `Tier` that never decays with inactivity.
   - **Fix:** Auto-record engagement on send/open/click; honor topic/pause settings in campaigns; sync re-subscribes to suppressions & audiences; respect `sp.Enabled`, recompute decay scores, and schedule daily sunset sweeps.
 
-- [ ] **S4-08 `[NOT IMPLEMENTED]` Billing Plan Quotas, Free Plan Hard-Stop, & Live Payment Gateways Unimplemented**
+- [ ] **S4-08 `[NOT IMPLEMENTED]` Billing Plan Quotas, Free Plan Hard-Stop, & Live Payment Gateways Unimplemented** *(Partially resolved in Sprint 2: enforced Free-plan 3,000 hard-stop, `past_due`/`chargeback_frozen` send blocks, and idempotent Midtrans/Stripe webhook settlement; live Snap/Xendit/Stripe Checkout session redirect creation remains for Sprint 3)*
   - **Location:** `services/go/internal/modules/billing/service.go:59-146`, `interfaces/httpapi/marketing_billing_handler.go:490-537`
   - **Finding:** `IncludedEmails` (Free 3,000), `IncludedContacts`, `IncludedVerifies`, and `DedicatedIPs` are never enforced (unlimited free sends!). Unknown workspaces default to paid `"starter"` instead of `"free"`. `past_due`/`chargeback_frozen` statuses aren't checked on send. No live Midtrans Snap / Xendit / Stripe checkout creation exists.
   - **Fix:** Default to `"free"`, enforce plan quotas/hard-stops & billing status on send, and implement live gateway checkout + webhook fulfillment.
 
-- [ ] **S4-09 `[STUB]` Fake KumoMTA Queues/Shaping, Fake Postmaster/SNDS Telemetry & Seeded Mock KYC**
+- [ ] **S4-09 `[STUB]` Fake KumoMTA Queues/Shaping, Fake Postmaster/SNDS Telemetry & Seeded Mock KYC** *(Partially resolved in Sprint 2: dev-gated mock seeds, forwarded `MutateQueue` to live KumoMTA HTTP admin API, and auto-drained IPs on RED SNDS metrics; external Google Postmaster/SNDS OAuth polling remains deferred)*
   - **Location:** `services/go/internal/modules/compliance/service.go:217-288, 518-663`, `interfaces/httpapi/admin_compliance_handler.go:132-226`
   - **Finding:** Seeds mock KumoMTA queues, Postmaster/SNDS metrics, and KYC records; `MutateQueue`/`UpsertTrafficShaping` never call KumoMTA's HTTP admin API; red SNDS metrics never update `ipPools`.
   - **Fix:** Integrate live KumoMTA admin HTTP API & Postmaster/SNDS collectors, sync SNDS alarms to `ipPools`, and gate demo seeds behind dev mode.
@@ -360,17 +360,17 @@
   - **Finding:** Admin add/delist suppression handlers never call `s.guard.AddSuppression`/`RemoveSuppression`, and `processSingleEmail` doesn't check `s.messages.GetSuppression`—so admin-added `spam_trap` suppressions do not block sends!
   - **Fix:** Sync admin suppression mutations to `s.guard` and check `s.messages.GetSuppression` in `processSingleEmail`.
 
-- [ ] **S4-11 `[BUG]` Campaign Pre-Flight Bypass (`preflight_failed` Still Sends), Infinite Re-Send, Unwired A/B Split & Missing Click Rewriting**
+- [x] **S4-11 `[BUG]` Campaign Pre-Flight Bypass (`preflight_failed` Still Sends), Infinite Re-Send, Unwired A/B Split & Missing Click Rewriting** *(Resolved in Sprint 2: rejected `preflight_failed` & `completed` re-sends with `409 Conflict`, enforced rate limit, wired A/B split variant subjects, and added signed HTML `<a href>` click rewriting honoring `TrackOpens`/`TrackClicks`; unit tested)*
   - **Location:** `services/go/internal/interfaces/httpapi/marketing_billing_handler.go:290-414`, `modules/campaign/ab_testing.go:25-96`
   - **Finding:** `handleSendCampaign` only runs pre-flight when `Status == "draft"` (a `"preflight_failed"` campaign sends anyway, and `"completed"` campaigns can re-send forever!), skips `enforceRateLimit`, ignores `cmp.ABTest` completely, never rewrites `<a href>` to `/t/click/{token}`, and ignores `MessageStream.TrackOpens`/`TrackClicks`.
   - **Fix:** Require `draft`/`preflight_passed` with atomic `sending` transition; enforce rate limits; wire A/B split delivery + variant tracking; rewrite HTML links & honor stream tracking flags.
 
-- [ ] **S4-12 `[NOT WIRED]` Deliverability Circuit Breaker Never Freezes Workspace + Enterprise SSO/Residency/BYOIP Stubbed + Quarantine Leaks Zero-Retention Bodies**
+- [ ] **S4-12 `[NOT WIRED]` Deliverability Circuit Breaker Never Freezes Workspace + Enterprise SSO/Residency/BYOIP Stubbed + Quarantine Leaks Zero-Retention Bodies** *(Partially resolved in Sprint 0 & Sprint 2: auto-froze workspaces on `CircuitBreakerTrip`, incremented `TotalDelivered`, enforced `ZeroRetentionOTPs`, and redacted zero-retention quarantine bodies; live Enterprise SAML/OIDC SSO & SCIM remain deferred)*
   - **Location:** `services/go/internal/modules/deliverability/watchdog.go:261-324`, `modules/enterprise/service.go:159-280`, `interfaces/httpapi/messaging_handler.go:457-472`
   - **Finding:** `CircuitBreakerTrip` never freezes workspaces and `TotalDelivered` never increments on sends. `SSOConfig.EnforceSSO`, SCIM tokens (unhashed/unstored), `ResidencyConfig.PrimaryRegion`/`ZeroRetentionOTPs`, and `BYOIPPrefixes` have zero runtime enforcement. Quarantined `ZeroBodyRetention: true` emails still store plaintext `HTMLBody`/`TextBody` in quarantine (and on disk!).
   - **Fix:** Auto-freeze on `CircuitBreakerTrip` & count real deliveries; redact `HTMLBody`/`TextBody` on zero-retention quarantine; enforce `ZeroRetentionOTPs` and implement real SSO/SCIM/residency routing.
 
-- [ ] **S4-13 `[BUG]` Unbounded Webhook Goroutines, Ignored Endpoint Pause/Delete, & Global 250-Item Multi-Tenant Eviction**
+- [x] **S4-13 `[BUG]` Unbounded Webhook Goroutines, Ignored Endpoint Pause/Delete, & Global 250-Item Multi-Tenant Eviction** *(Resolved in Sprint 1: 16-worker bounded pool with cancellable backoff & graceful `Close()`, per-workspace DLQ isolation max 250/tenant, and failure-streak alert hook; unit tested)*
   - **Location:** `services/go/internal/modules/webhooks/dispatcher.go:70, 196-316`
   - **Finding:** Unbounded retry goroutines sleep up to 42s ignoring endpoint pause/delete; `Replay` ignores `IsActive`; global 250-delivery cap lets one tenant wipe every other tenant's webhook DLQ.
   - **Fix:** Move webhook delivery/retries to NATS JetStream + bounded worker pool; check `IsActive` before retries/replays; partition delivery history per workspace in DB.
@@ -407,12 +407,12 @@
   - **Finding:** `EnableMFA` activates MFA before verifying a code; `billing.SetStatus` has a lock gap; `EvaluateCustomRules` iterates Go maps non-deterministically and lets callers overwrite rule IDs; `CheckBrandLookalike` substring-flags `"livingroom.com"`/`"pineapple.com"` and isn't wired into `domainonboarding`; non-erasure DSAR types (`access`/`portability`/`rectification`) aren't implemented & re-fulfilling overwrites certificates; `DoubleOptIn` is never enforced; `ConfigureABTest` allows split >100%; `automation` allows negative `DelayMinutes`.
   - **Fix:** Require TOTP verification before enabling MFA; fix lock scope; sort rules & auto-generate IDs; refine lookalike matching & wire into domain onboarding; implement all DSAR types & double-opt-in; validate split percentages and step enums.
 
-- [ ] **S4-20 `[BUG]` Deliverability RBL RFC 5782 False Positives, Bounce Code Regex Gaps & DMARC RUA Missing Gzip/Dedup**
+- [x] **S4-20 `[BUG]` Deliverability RBL RFC 5782 False Positives, Bounce Code Regex Gaps & DMARC RUA Missing Gzip/Dedup** *(Resolved in Sprint 2: enforced RFC 5782 `127.0.0.0/8` check in `CheckRBL`, enhanced bounce code regex `[45]\.\d+\.\d+`, and `ReportID` deduplication in `ParseDMARCRUA`)*
   - **Location:** `services/go/internal/modules/deliverability/watchdog.go:142-283`
   - **Finding:** `CheckRBL` treats any non-`127.255.*` IPv4 (including DNS-hijacked public IPs) as listed instead of enforcing `127.0.0.0/8`; `ClassifyAndRecordFeedback` misses `"550 5.1.1"` (`HasPrefix` bug); `ParseDMARCRUA` lacks gzip/zip decompression and `ReportID` dedup.
   - **Fix:** Enforce RFC 5782 `127.0.0.0/8` check; extract enhanced codes via regex `[45]\.\d+\.\d+`; support gzip/zip and deduplicate `ReportID`.
 
-- [ ] **S4-21 `[BUG]` `ingest-api` Double-Loads Config + Unbounded Memory Maps & Synchronous Disk Rewrites Under Lock**
+- [x] **S4-21 `[BUG]` `ingest-api` Double-Loads Config + Unbounded Memory Maps & Synchronous Disk Rewrites Under Lock** *(Resolved in Sprint 1: single `NewServerWithRuntime(cfg, rt, ...)` eliminates double config load, off-lock `DebouncedSaver` + PostgreSQL/atomic file `StateBackend`, persisted `idempotency` & `RecentBlockTimes`, atomic `ReserveIdempotency`, and bounded map eviction)*
   - **Location:** `services/go/cmd/ingest-api/main.go:19-33`, `infrastructure/config/config.go:9-50`, `modules/messaging/repository.go:69-84, 134-162, 587-629`
   - **Finding:** `main.go` drops 6 `IngestConfig` fields while env vars scatter across modules. `messaging.MemoryStore` synchronously rewrites its entire JSON file under `mu.Lock()`, ignores load/save errors, loses `idempotency` and `RecentBlockTimes` across restarts, and has a TOCTOU race on `LookupIdempotency` + `SaveRecord`. All other modules leak unbounded maps/slices.
   - **Fix:** Pass one validated `Config` struct down; migrate storage to PostgreSQL/Valkey/ClickHouse with atomic idempotency and retention TTLs.
@@ -435,31 +435,31 @@
 
 ### P0 — Critical
 
-- [ ] **S5-01 `[NOT IMPLEMENTED]` `[NOT WIRED]` Zero PostgreSQL, ClickHouse, Valkey, or NATS Drivers Connected in Any Service**
+- [x] **S5-01 `[NOT IMPLEMENTED]` `[NOT WIRED]` Zero PostgreSQL, ClickHouse, Valkey, or NATS Drivers Connected in Any Service** *(Resolved in Sprint 1: wired pure-Go `pgx/v5`, `go-redis/v9` Valkey GCRA/PubSub, `nats.go` JetStream, and ClickHouse HTTP `JSONEachRow` batch ingestor into both `ingest-api` & `smtp-ingress`, plus Python NATS JetStream quarantine consumer)*
   - **Location:** `infra/docker-compose.yml:4-55`, `services/go/go.mod`, `services/rust/guard-engine/Cargo.toml`, `services/python/ai-adjudicator/requirements.txt`
   - **Finding:** All 4 core datastores/buses run in Docker Compose, yet zero services import or connect to them.
   - **Fix:** Wire `pgx/v5`, `clickhouse-go`, `go-redis`/`redis` (Valkey), and `nats.go`/`async-nats` behind existing Clean Architecture repository & queue ports.
 
 ### P1 — High
 
-- [ ] **S5-02 `[NOT IMPLEMENTED]` `[BUG]` PostgreSQL Migrations Missing ~40+ Tables + UUID vs String ID Schema Mismatch**
+- [x] **S5-02 `[NOT IMPLEMENTED]` `[BUG]` PostgreSQL Migrations Missing ~40+ Tables + UUID vs String ID Schema Mismatch** *(Resolved in Sprint 1: aligned IDs to `TEXT` across `001_init.sql`..`006_state_snapshots_and_rls.sql` covering all bounded-context tables, composite indexes, RLS helper, and automated idempotent Go `RunMigrations` runner)*
   - **Location:** `infra/migrations/postgres/001_init.sql:1-182`
   - **Finding:** Only 11 Phase 0 tables exist (missing ~17 ERD tables and ~30 Admin/User module tables). `001_init.sql` types IDs as `UUID` while Go/Rust/env emit prefixed strings (`ws_dev_default`, `msg_...`, `qrn_...`) — causing immediate insert failures. Missing composite indexes, weekly partitions, RLS policies, and migration runner (`golang-migrate`/`goose`).
   - **Fix:** Standardize ID strategy (UUIDv7 everywhere or `TEXT` IDs), write full numbered migrations (`002`–`006`), and wire an automated migration runner.
 
-- [ ] **S5-03 `[NOT IMPLEMENTED]` `[BUG]` ClickHouse Migrations Missing Materialized Views, Tables, Columns, TTLs & Event Ingestor**
+- [x] **S5-03 `[NOT IMPLEMENTED]` `[BUG]` ClickHouse Migrations Missing Materialized Views, Tables, Columns, TTLs & Event Ingestor** *(Resolved in Sprint 1: updated `001_events.sql` with String IDs, `user_agent_family`/`geo_country`/`link_url_hash` & TTLs, added `002_rollups_and_mvs.sql` MVs & `rbl_check_logs`, and wired async `analytics.BatchIngestor`)*
   - **Location:** `infra/migrations/clickhouse/001_events.sql:1-55`
   - **Finding:** Missing `mv_hourly_deliverability`, `deliverability_isp_rollups`, `rbl_check_logs`, `user_agent_family`/`geo_country`/`link_url_hash`, cold-tiering `TTL`, UUID/string ID alignment, and the NATS -> ClickHouse batch ingestor.
   - **Fix:** Add missing OLAP schemas/MVs/TTLs and implement the NATS -> ClickHouse batch writer.
 
-- [ ] **S5-04 `[NOT WIRED]` `docker-compose.yml` Missing App Services & ClamAV; Rspamd Disconnected From Valkey**
+- [x] **S5-04 `[NOT WIRED]` `docker-compose.yml` Missing App Services & ClamAV; Rspamd Disconnected From Valkey** *(Resolved in Sprint 1: added `clamav`, `app` profile with all 4 services + `services/go/Dockerfile`, and Rspamd `redis.conf` + `antivirus.conf`)*
   - **Location:** `infra/docker-compose.yml:1-98`, `infra/rspamd/local.d/`
   - **Finding:** App containers (`ingest-api`, `smtp-ingress`, `guard-engine`, `ai-adjudicator`, `web`) and `clamav` aren't in Compose; Rspamd has no `redis.conf` or `antivirus.conf`.
   - **Fix:** Add app profiles + `clamav` to Compose and configure Rspamd `redis.conf` + `antivirus.conf`.
 
 ### P2 — Medium
 
-- [ ] **S5-05 `[BUG]` `docker-compose.yml` Exposes All Datastores on `0.0.0.0`, Hardcodes Passwords, Uses `:latest`, Lacks Healthchecks**
+- [x] **S5-05 `[BUG]` `docker-compose.yml` Exposes All Datastores on `0.0.0.0`, Hardcodes Passwords, Uses `:latest`, Lacks Healthchecks** *(Resolved in Sprint 1: bound all ports to `127.0.0.1`, parameterized credentials via `.env`, pinned image tags, and added healthchecks + `condition: service_healthy`)*
   - **Location:** `infra/docker-compose.yml:11-92`
   - **Fix:** Bind ports to `127.0.0.1:...`, parameterize passwords via `.env`, pin image tags, and add healthchecks + `condition: service_healthy`.
 

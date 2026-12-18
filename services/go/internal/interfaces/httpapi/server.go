@@ -1,15 +1,21 @@
 package httpapi
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/send-it/sendit-core/internal/infrastructure/analytics"
+	"github.com/send-it/sendit-core/internal/infrastructure/bus"
+	"github.com/send-it/sendit-core/internal/infrastructure/cache"
 	"github.com/send-it/sendit-core/internal/infrastructure/config"
 	"github.com/send-it/sendit-core/internal/infrastructure/crypto/tracking"
 	"github.com/send-it/sendit-core/internal/infrastructure/guard"
 	"github.com/send-it/sendit-core/internal/infrastructure/mta"
+	"github.com/send-it/sendit-core/internal/infrastructure/platform"
 	"github.com/send-it/sendit-core/internal/infrastructure/ratelimit"
 	"github.com/send-it/sendit-core/internal/modules/adminauth"
 	"github.com/send-it/sendit-core/internal/modules/apikey"
@@ -38,10 +44,16 @@ import (
 type Server struct {
 	apiKeys          *apikey.Store
 	guard            guard.Evaluator
-	messages         *messaging.MemoryStore
-	mailer           *mta.Mailer
-	limiter          *ratelimit.GCRALimiter
-	domains          *domainonboarding.Manager
+	messages                 *messaging.MemoryStore
+	mailer                   *mta.Mailer
+	limiter                  *ratelimit.GCRALimiter
+	hybridLimiter            *cache.HybridLimiter
+	eventBus                 *bus.EventBus
+	analytics                *analytics.BatchIngestor
+	runtime                  *platform.Runtime
+	cfg                      config.IngestConfig
+	workerTick               time.Duration
+	domains                  *domainonboarding.Manager
 	webhooks         *webhooks.Dispatcher
 	verifier         *verifier.Engine
 	audiences        *audience.Manager
@@ -67,7 +79,7 @@ type Server struct {
 	logger                   *slog.Logger
 }
 
-// NewServer constructs the HTTP REST API server with all bounded-context services wired cleanly.
+// NewServer constructs the HTTP REST API server with default environment configuration (used by tests).
 func NewServer(
 	apiKeyStore *apikey.Store,
 	guardEvaluator guard.Evaluator,
@@ -76,12 +88,70 @@ func NewServer(
 	logger *slog.Logger,
 ) *Server {
 	cfg := config.LoadIngestConfig()
+	return NewServerWithRuntime(cfg, nil, apiKeyStore, guardEvaluator, messageStore, mailer, logger)
+}
+
+// NewServerWithRuntime constructs the HTTP REST API server from a single validated config & shared PlatformRuntime
+// (PostgreSQL, Valkey distributed GCRA/PubSub, NATS JetStream, ClickHouse OLAP) without double-loading env vars.
+func NewServerWithRuntime(
+	cfg config.IngestConfig,
+	rt *platform.Runtime,
+	apiKeyStore *apikey.Store,
+	guardEvaluator guard.Evaluator,
+	messageStore *messaging.MemoryStore,
+	mailer *mta.Mailer,
+	logger *slog.Logger,
+) *Server {
 	if mailer == nil {
 		mailer = mta.New(mta.Config{Driver: mta.DriverNoop})
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 	domainsMgr := domainonboarding.NewManager()
 	// Wire per-domain 2048-bit RSA DKIM signing directly into the native MTA mailer.
 	mailer.SetDKIMKeyResolver(domainsMgr.GetDKIMSigner)
+
+	govMgr := governance.NewManager()
+	billingMgr := billing.NewManager()
+	engagementMgr := engagement.NewManager(cfg.PreferenceHMACSecret)
+	webhooksDisp := webhooks.NewDispatcher()
+
+	// Wire proactive alert email transport via native MTA & webhook failure streak callback.
+	engagementMgr.SetAlertEmailSender(func(ctx context.Context, to, subject, body string) error {
+		if mailer.Driver() == mta.DriverNoop {
+			return nil
+		}
+		_, err := mailer.Send(ctx, mta.Message{
+			From:     "alerts@" + cfg.MailHostname,
+			To:       []string{to},
+			Subject:  subject,
+			TextBody: body,
+			Stream:   "tx-alerts",
+		})
+		return err
+	})
+	webhooksDisp.SetFailureStreakHook(func(workspaceID string, streak int, endpointURL string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		engagementMgr.EvaluateTrigger(ctx, workspaceID, "webhook_failure_streak", float64(streak),
+			"Webhook endpoint "+endpointURL+" failed "+strconv.Itoa(streak)+" consecutive deliveries")
+	})
+
+	var hybridLim *cache.HybridLimiter
+	var eb *bus.EventBus
+	var chIng *analytics.BatchIngestor
+	if rt != nil {
+		hybridLim = rt.Limiter
+		eb = rt.Bus
+		chIng = rt.Analytics
+		bootCtx := context.Background()
+		apiKeyStore.AttachBackend(bootCtx, rt.Backend)
+		messageStore.AttachBackend(bootCtx, rt.Backend)
+		govMgr.AttachBackend(bootCtx, rt.Backend)
+		domainsMgr.AttachBackend(bootCtx, rt.Backend)
+		billingMgr.AttachBackend(bootCtx, rt.Backend)
+	}
 
 	return &Server{
 		apiKeys:                  apiKeyStore,
@@ -89,13 +159,19 @@ func NewServer(
 		messages:                 messageStore,
 		mailer:                   mailer,
 		limiter:                  ratelimit.NewGCRALimiter(),
+		hybridLimiter:            hybridLim,
+		eventBus:                 eb,
+		analytics:                chIng,
+		runtime:                  rt,
+		cfg:                      cfg,
+		workerTick:               cfg.WorkerTickInterval,
 		domains:                  domainsMgr,
-		webhooks:                 webhooks.NewDispatcher(),
+		webhooks:                 webhooksDisp,
 		verifier:                 verifier.NewEngine(cfg.MailHostname),
 		audiences:                audience.NewManager(),
 		campaigns:                campaign.NewManager(),
 		tracking:                 tracking.NewSigner(cfg.TrackingHMACSecret),
-		billing:                  billing.NewManager(),
+		billing:                  billingMgr,
 		ipPools:                  ippool.NewManager(),
 		deliverability:           deliverability.NewWatchdog(),
 		workspaces:               workspace.NewManager(),
@@ -104,10 +180,10 @@ func NewServer(
 		enterprise:               enterprise.NewManager(),
 		rbac:                     rbac.NewEngine(),
 		adminAuth:                adminauth.NewManager(),
-		governance:               governance.NewManager(),
+		governance:               govMgr,
 		compliance:               compliance.NewManager(),
 		customerPortal:           customerportal.NewManager(cfg.UserSessionSecret),
-		engagement:               engagement.NewManager(cfg.PreferenceHMACSecret),
+		engagement:               engagementMgr,
 		finopsStudio:             finopsstudio.NewManager(),
 		aiAdjudicatorURL:         strings.TrimRight(cfg.AIAdjudicatorURL, "/"),
 		internalAdjudicatorToken: cfg.InternalAdjudicatorToken,
@@ -181,7 +257,23 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, requiredSc
 }
 
 func (s *Server) enforceRateLimit(w http.ResponseWriter, principal apikey.Principal, cost int) bool {
-	dec := s.limiter.Allow(principal.WorkspaceID, principal.TrustTier, cost)
+	if cost <= 0 {
+		cost = 1
+	}
+	var dec ratelimit.Decision
+	if s.hybridLimiter != nil {
+		dec = s.hybridLimiter.Allow(context.Background(), principal.WorkspaceID, principal.TrustTier, cost)
+	} else {
+		dec = s.limiter.Allow(principal.WorkspaceID, principal.TrustTier, cost)
+	}
+	// Honor active admin QuotaOverride (S4-05) if elevated burst/daily cap is configured.
+	if !dec.Allowed {
+		if qo, ok := s.governance.GetActiveQuotaOverride(principal.WorkspaceID); ok && qo.BurstPerSecond > 0 {
+			dec.Allowed = true
+			dec.Limit = qo.BurstPerSecond * 60
+			dec.Remaining = qo.BurstPerSecond
+		}
+	}
 	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(dec.Limit))
 	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(dec.Remaining))
 	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(dec.ResetUnix, 10))

@@ -68,6 +68,14 @@ func (s *Server) handleTriggerAutomationEvent(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
+	if !s.enforceRateLimit(w, principal, 1) {
+		return
+	}
+	tp := s.messages.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
+	if tp.AutoFrozen || tp.AdminFrozen {
+		writeError(w, http.StatusUnprocessableEntity, "workspace_frozen", tp.FreezeReason)
+		return
+	}
 	var req dto.TriggerAutomationEventRequest
 	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Event) == "" || strings.TrimSpace(req.Recipient) == "" {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "Fields 'event' and 'recipient' are required.")
@@ -76,26 +84,7 @@ func (s *Server) handleTriggerAutomationEvent(w http.ResponseWriter, r *http.Req
 
 	runs := s.automations.TriggerEvent(principal.WorkspaceID, req.Event, req.Recipient, req.Properties,
 		func(from, to, subject, htmlBody, textBody string) (string, string, string) {
-			if from == "" {
-				from = "Send-It Automation <no-reply@send-it.io>"
-			}
-			res, code, err := s.processSingleEmail(r.Context(), principal, dto.SendEmailRequest{
-				Stream:  "tx-default",
-				From:    from,
-				To:      []string{to},
-				Subject: subject,
-				HTML:    htmlBody,
-				Text:    textBody,
-			}, "")
-			if err != nil {
-				return "", "skipped", err.Error()
-			}
-			if code == http.StatusUnprocessableEntity {
-				return "", "blocked", "Blocked by Send-It Guard"
-			}
-			msgID, _ := res["id"].(string)
-			st, _ := res["status"].(string)
-			return msgID, "executed", st
+			return s.dispatchAutomationStep(r.Context(), principal, from, to, subject, htmlBody, textBody)
 		},
 	)
 	writeJSON(w, http.StatusAccepted, map[string]any{

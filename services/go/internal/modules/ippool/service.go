@@ -226,6 +226,64 @@ func (m *Manager) AdvanceWarmupDayAdmin(ipAddr string) (IPAddress, error) {
 	return cloneIP(rec), nil
 }
 
+// AdvanceAllActiveWarmupsDaily advances every active dedicated IP warmup plan once per UTC day
+// and resets daily per-ISP send counters cleanly.
+func (m *Manager) AdvanceAllActiveWarmupsDaily(todayUTC string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	advanced := 0
+	now := time.Now().UTC()
+	for _, rec := range m.ips {
+		if rec.Warmup == nil || rec.Warmup.Status != "active" {
+			continue
+		}
+		if rec.UpdatedAt.UTC().Format("2006-01-02") == todayUTC && rec.Warmup.SentTodayTotal == 0 {
+			continue
+		}
+		nextDay := rec.Warmup.CurrentDay + 1
+		rec.Warmup = buildWarmupDay(nextDay, rec.Warmup.AutoOverflowEnabled)
+		if nextDay >= len(WarmupDailyCaps) {
+			rec.Status = "warm"
+			rec.Warmup.Status = "completed"
+		}
+		rec.UpdatedAt = now
+		advanced++
+	}
+	return advanced
+}
+
+// AllocateForWorkspace selects the workspace's dedicated IP (if assigned) or shared warm pool and enforces warmup caps.
+func (m *Manager) AllocateForWorkspace(workspaceID, streamType, recipientISP string) AllocationDecision {
+	m.mu.RLock()
+	var dedicatedIP string
+	for ipStr, rec := range m.ips {
+		if rec.WorkspaceID == workspaceID {
+			dedicatedIP = ipStr
+			break
+		}
+	}
+	m.mu.RUnlock()
+
+	if dedicatedIP != "" {
+		if dec, err := m.AllocateForSend(dedicatedIP, recipientISP); err == nil {
+			return dec
+		}
+	}
+	if streamType == "broadcast" {
+		if dec, err := m.AllocateForSend("198.51.100.20", recipientISP); err == nil {
+			return dec
+		}
+	}
+	if dec, err := m.AllocateForSend("198.51.100.10", recipientISP); err == nil {
+		return dec
+	}
+	return AllocationDecision{
+		SelectedIP: "198.51.100.10",
+		PoolName:   "pool_tx_shared_warm",
+		Backend:    "kumomta",
+	}
+}
+
 // AllocateForSend enforces 30-day warmup per-ISP caps and automatically overflows to shared/SES pool.
 func (m *Manager) AllocateForSend(ipAddr, recipientISP string) (AllocationDecision, error) {
 	isp := normalizeISP(recipientISP)

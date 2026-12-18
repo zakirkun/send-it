@@ -2,19 +2,19 @@ name: send-it-dev
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17.2-alpine
     container_name: sendit-postgres
     environment:
-      POSTGRES_USER: sendit
-      POSTGRES_PASSWORD: sendit_dev_pass
-      POSTGRES_DB: sendit
+      POSTGRES_USER: ${POSTGRES_USER:-sendit}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sendit_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-sendit}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./migrations/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sendit -d sendit"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sendit} -d ${POSTGRES_DB:-sendit}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -23,57 +23,94 @@ services:
     image: clickhouse/clickhouse-server:24.8-alpine
     container_name: sendit-clickhouse
     environment:
-      CLICKHOUSE_DB: sendit
-      CLICKHOUSE_USER: sendit
-      CLICKHOUSE_PASSWORD: sendit_dev_pass
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-sendit}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-sendit}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-sendit_dev_pass}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
     ports:
-      - "8123:8123"
-      - "9000:9000"
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
     volumes:
       - ch_data:/var/lib/clickhouse
       - ./migrations/clickhouse:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   valkey:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:8.0-alpine
     container_name: sendit-valkey
     command: ["valkey-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - valkey_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   nats:
-    image: nats:2.10-alpine
+    image: nats:2.10.24-alpine
     container_name: sendit-nats
     command: ["-js", "-m", "8222", "-sd", "/data"]
     ports:
-      - "4222:4222"
-      - "8222:8222"
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
     volumes:
       - nats_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8222/healthz | grep -q ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  clamav:
+    image: clamav/clamav-debian:1.4_base
+    container_name: sendit-clamav
+    profiles: ["security", "app"]
+    ports:
+      - "127.0.0.1:3310:3310"
+    volumes:
+      - clamav_data:/var/lib/clamav
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh || true"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
 
   rspamd:
-    image: rspamd/rspamd:latest
+    image: rspamd/rspamd:3.10
     container_name: sendit-rspamd
     ports:
-      - "11333:11333" # HTTP /checkv2 worker
-      - "11334:11334" # Controller Web UI
+      - "127.0.0.1:11333:11333"
+      - "127.0.0.1:11334:11334"
     volumes:
       - ./rspamd/local.d:/etc/rspamd/local.d:ro
     depends_on:
-      - valkey
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:11333/ping | grep -q pong"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   kumomta:
-    image: ghcr.io/kumocorp/kumomta:latest
+    image: ghcr.io/kumocorp/kumomta:2024.11.08-d383b033
     container_name: sendit-kumomta
     ports:
-      - "2526:2526" # Internal SMTP injection from Send-It services
-      - "8000:8000" # KumoMTA HTTP API & Prometheus metrics
+      - "127.0.0.1:2526:2526"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./kumomta/init.lua:/opt/kumomta/etc/policy/init.lua:ro
       - kumo_spool:/var/spool/kumomta
     environment:
+      KUMOMTA_LISTEN_ADDR: 0.0.0.0:2526
+      KUMOMTA_HTTP_ADDR: 0.0.0.0:8000
       AWS_SES_SMTP_HOST: ${AWS_SES_SMTP_HOST:-email-smtp.ap-southeast-1.amazonaws.com}
       AWS_SES_SMTP_PORT: ${AWS_SES_SMTP_PORT:-587}
       AWS_SES_SMTP_USER: ${AWS_SES_SMTP_USER:-}
@@ -81,14 +118,122 @@ services:
       DEV_SINK_HOST: mailpit
       DEV_SINK_PORT: "1025"
     depends_on:
-      - mailpit
+      mailpit:
+        condition: service_started
 
   mailpit:
-    image: axllent/mailpit:latest
+    image: axllent/mailpit:v1.21
     container_name: sendit-mailpit
     ports:
-      - "1025:1025" # Local safe SMTP sink
-      - "8025:8025" # Mailpit Web UI (http://localhost:8025)
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
+  # Full Application Services Profile (`docker compose --profile app up --build`)
+  guard-engine:
+    build:
+      context: ../services/rust/guard-engine
+    container_name: sendit-guard-engine
+    profiles: ["app"]
+    environment:
+      GUARD_ENGINE_ADDR: 0.0.0.0:8081
+      RSPAMD_URL: http://rspamd:11333
+      VALKEY_URL: redis://valkey:6379/0
+      INTERNAL_GUARD_TOKEN: ${INTERNAL_GUARD_TOKEN:-dev_internal_guard_token_32bytes_min}
+    ports:
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      valkey:
+        condition: service_healthy
+      rspamd:
+        condition: service_healthy
+
+  ai-adjudicator:
+    build:
+      context: ../services/python/ai-adjudicator
+    container_name: sendit-ai-adjudicator
+    profiles: ["app"]
+    environment:
+      NATS_URL: nats://nats:4222
+      INTERNAL_ADJUDICATOR_TOKEN: ${INTERNAL_ADJUDICATOR_TOKEN:-dev_internal_adj_token_32bytes_min}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+    ports:
+      - "127.0.0.1:8082:8082"
+    depends_on:
+      nats:
+        condition: service_healthy
+
+  ingest-api:
+    build:
+      context: ../services/go
+      args:
+        BIN_NAME: ingest-api
+    container_name: sendit-ingest-api
+    profiles: ["app"]
+    environment:
+      SENDIT_ENV: ${SENDIT_ENV:-development}
+      INGEST_API_ADDR: 0.0.0.0:8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-sendit}:${POSTGRES_PASSWORD:-sendit_dev_pass}@postgres:5432/${POSTGRES_DB:-sendit}?sslmode=disable
+      PG_AUTO_MIGRATE: "true"
+      PG_MIGRATIONS_DIR: /migrations/postgres
+      VALKEY_URL: redis://valkey:6379/0
+      NATS_URL: nats://nats:4222
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-sendit}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-sendit_dev_pass}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-sendit}
+      GUARD_ENGINE_URL: http://guard-engine:8081
+      AI_ADJUDICATOR_URL: http://ai-adjudicator:8082
+      INTERNAL_GUARD_TOKEN: ${INTERNAL_GUARD_TOKEN:-dev_internal_guard_token_32bytes_min}
+      INTERNAL_ADJUDICATOR_TOKEN: ${INTERNAL_ADJUDICATOR_TOKEN:-dev_internal_adj_token_32bytes_min}
+      MAIL_DRIVER: kumomta
+      KUMOMTA_SMTP_ADDR: kumomta:2526
+      KUMOMTA_ADMIN_URL: http://kumomta:8000
+    volumes:
+      - ./migrations/postgres:/migrations/postgres:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      guard-engine:
+        condition: service_started
+
+  smtp-ingress:
+    build:
+      context: ../services/go
+      args:
+        BIN_NAME: smtp-ingress
+    container_name: sendit-smtp-ingress
+    profiles: ["app"]
+    environment:
+      SENDIT_ENV: ${SENDIT_ENV:-development}
+      SMTP_INGRESS_ADDR: 0.0.0.0:2525
+      DATABASE_URL: postgres://${POSTGRES_USER:-sendit}:${POSTGRES_PASSWORD:-sendit_dev_pass}@postgres:5432/${POSTGRES_DB:-sendit}?sslmode=disable
+      PG_AUTO_MIGRATE: "false"
+      VALKEY_URL: redis://valkey:6379/0
+      NATS_URL: nats://nats:4222
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-sendit}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-sendit_dev_pass}
+      GUARD_ENGINE_URL: http://guard-engine:8081
+      INTERNAL_GUARD_TOKEN: ${INTERNAL_GUARD_TOKEN:-dev_internal_guard_token_32bytes_min}
+      MAIL_DRIVER: kumomta
+      KUMOMTA_SMTP_ADDR: kumomta:2526
+    ports:
+      - "127.0.0.1:2525:2525"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      guard-engine:
+        condition: service_started
 
 volumes:
   pg_data:
@@ -96,3 +241,4 @@ volumes:
   valkey_data:
   nats_data:
   kumo_spool:
+  clamav_data:

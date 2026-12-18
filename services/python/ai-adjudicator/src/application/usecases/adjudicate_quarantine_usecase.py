@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
+
 from src.application.dto.adjudication_dto import (
     AdjudicateEmailRequestDto,
     AdjudicateEmailResponseDto,
 )
 from src.domain.deterministic_evaluator import DeterministicAdjudicator
 from src.domain.ports import RemoteAdjudicatorPort
+
+logger = logging.getLogger("sendit.ai_adjudicator")
 
 
 class AdjudicateQuarantineUseCase:
@@ -28,9 +32,11 @@ class AdjudicateQuarantineUseCase:
             try:
                 verdict = self._remote.evaluate(message)
                 return AdjudicateEmailResponseDto.from_domain(verdict)
-            except Exception:
-                # Always degrade safely to deterministic domain evaluation when remote LLM is unavailable.
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "remote LLM adjudication failed; falling back to deterministic evaluator: %s",
+                    exc,
+                )
 
         verdict = self._deterministic.evaluate(message)
         return AdjudicateEmailResponseDto.from_domain(verdict)

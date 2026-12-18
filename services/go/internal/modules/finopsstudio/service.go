@@ -460,7 +460,7 @@ func ComputeBillingForecast(plan billing.Plan, sub billing.Subscription, usage b
 
 	var utilPct float64
 	var warn, exceeded bool
-	if capPolicy.Enabled && capPolicy.HardCapMinor > 0 {
+	if capPolicy.Enabled && capPolicy.HardCapMinor > 0 && strings.EqualFold(capPolicy.Currency, sub.Currency) {
 		utilPct = math.Round(float64(total)*1000.0/float64(capPolicy.HardCapMinor)) / 10.0
 		warn = utilPct >= float64(capPolicy.AlertAtPct)
 		exceeded = total >= capPolicy.HardCapMinor
@@ -484,6 +484,34 @@ func ComputeBillingForecast(plan billing.Plan, sub billing.Subscription, usage b
 		CapWarning:             warn,
 		CapExceeded:            exceeded,
 	}
+}
+
+// CheckSpendCap evaluates live SpendCapPolicy on the send path, matching policy currency cleanly (S4-05).
+func (m *Manager) CheckSpendCap(workspaceID, streamType string, plan billing.Plan, sub billing.Subscription, usage billing.UsageMeter) (blocked bool, reason string) {
+	capPolicy := m.GetSpendCap(workspaceID, sub.Currency)
+	if !capPolicy.Enabled || capPolicy.HardCapMinor <= 0 || !strings.EqualFold(capPolicy.Currency, sub.Currency) {
+		return false, ""
+	}
+	if capPolicy.PauseBroadcastsOnCap && streamType != "broadcast" {
+		return false, ""
+	}
+	current := usage.TxEmailsSent + usage.MktEmailsSent
+	var overageEmails int64
+	if current > plan.IncludedEmails {
+		overageEmails = current - plan.IncludedEmails
+	}
+	overageBlocks := int64(math.Ceil(float64(overageEmails) / 1000.0))
+	var currentCost int64
+	if sub.Currency == "IDR" {
+		subTotal := plan.PriceIDR + overageBlocks*plan.OveragePer1kIDR
+		currentCost = subTotal + int64(math.Round(float64(subTotal)*0.11))
+	} else {
+		currentCost = plan.PriceUSDCents + overageBlocks*plan.OveragePer1kCents
+	}
+	if currentCost >= capPolicy.HardCapMinor {
+		return true, fmt.Sprintf("Monthly spend cap reached (%d >= %d %s)", currentCost, capPolicy.HardCapMinor, sub.Currency)
+	}
+	return false, ""
 }
 
 // --- 3. SIEM Audit Log Exporter (CSV / NDJSON / CEF) & MCP AI-Agent Manifest ---

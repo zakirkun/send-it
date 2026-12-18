@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/send-it/sendit-core/internal/infrastructure/persistence"
 )
 
 // --- 1. Emergency Kill Switches ---
@@ -133,6 +135,8 @@ type Manager struct {
 	rules        map[string]*GuardRule
 	shadowHits   []ShadowHit
 	approvals    map[string]*ApprovalRequest
+	backend      persistence.StateBackend
+	saver        *persistence.DebouncedSaver
 }
 
 func NewManager() *Manager {
@@ -359,6 +363,7 @@ func (m *Manager) SetKillSwitch(key string, active bool, targetDomains []string,
 	ks.TicketRef = strings.TrimSpace(ticketRef)
 	ks.UpdatedBy = actor
 	ks.UpdatedAt = time.Now().UTC()
+	m.markDirtyLocked()
 	return cloneKillSwitch(ks), nil
 }
 
@@ -432,6 +437,7 @@ func (m *Manager) UpsertFlag(flag FeatureFlag, actor string) (FeatureFlag, error
 	flag.IsStale = false
 	cp := flag
 	m.flags[cp.Key] = &cp
+	m.markDirtyLocked()
 	return cp, nil
 }
 
@@ -502,6 +508,7 @@ func (m *Manager) SetQuotaOverride(q QuotaOverride, actor string) (QuotaOverride
 	cp := q
 	m.mu.Lock()
 	m.quotas[cp.WorkspaceID] = &cp
+	m.markDirtyLocked()
 	m.mu.Unlock()
 	return cp, nil
 }
@@ -514,6 +521,7 @@ func (m *Manager) DeleteQuotaOverride(workspaceID string) bool {
 		return false
 	}
 	delete(m.quotas, ws)
+	m.markDirtyLocked()
 	return true
 }
 
@@ -546,6 +554,7 @@ func (m *Manager) UpdateThresholds(t GuardThresholds, actor string) (GuardThresh
 	t.UpdatedAt = time.Now().UTC()
 	m.mu.Lock()
 	m.thresholds = t
+	m.markDirtyLocked()
 	m.mu.Unlock()
 	return t, nil
 }

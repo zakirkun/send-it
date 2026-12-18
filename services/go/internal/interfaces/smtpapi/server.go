@@ -120,7 +120,7 @@ func (s *Server) HandleConn(conn net.Conn, isTLS bool) {
 				writeLine("250-STARTTLS")
 			}
 			if isTLS || !s.requireTLS {
-				writeLine("250 AUTH PLAIN")
+				writeLine("250 AUTH PLAIN LOGIN")
 			} else {
 				writeLine("250 8BITMIME")
 			}
@@ -176,6 +176,51 @@ func (s *Server) HandleConn(conn net.Conn, isTLS bool) {
 				b64 = strings.TrimSpace(trimmed[len("AUTH PLAIN "):])
 			}
 			p, ok := s.verifyAuthPlain(b64, remoteIP)
+			if !ok {
+				failedAuths++
+				writeLine("535 5.7.8 Authentication credentials invalid")
+				if failedAuths >= maxFailedAuthAttempts {
+					writeLine("421 4.7.0 Too many authentication failures")
+					return
+				}
+				continue
+			}
+			failedAuths = 0
+			principal = p
+			authenticated = true
+			writeLine("235 2.7.0 Authentication successful")
+
+		case upper == "AUTH LOGIN" || strings.HasPrefix(upper, "AUTH LOGIN "):
+			if s.requireTLS && !isTLS {
+				writeLine("530 5.7.0 Must issue a STARTTLS command first")
+				continue
+			}
+			// Step 1: Username prompt (ignored or optional if supplied inline)
+			if upper == "AUTH LOGIN" {
+				writeLine("334 VXNlcm5hbWU6")
+				_ = activeConn.SetDeadline(time.Now().Add(smtpIdleTimeout))
+				if _, rErr := readBoundedLine(rw.Reader, maxSMTPCommandLineBytes); rErr != nil {
+					return
+				}
+			}
+			// Step 2: Password prompt (Send-It API/SMTP key)
+			writeLine("334 UGFzc3dvcmQ6")
+			_ = activeConn.SetDeadline(time.Now().Add(smtpIdleTimeout))
+			passLine, rErr := readBoundedLine(rw.Reader, maxSMTPCommandLineBytes)
+			if rErr != nil {
+				return
+			}
+			decodedPass, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(passLine))
+			if decErr != nil {
+				failedAuths++
+				writeLine("535 5.7.8 Authentication credentials invalid")
+				if failedAuths >= maxFailedAuthAttempts {
+					writeLine("421 4.7.0 Too many authentication failures")
+					return
+				}
+				continue
+			}
+			p, ok := s.verifySecret(string(decodedPass), remoteIP)
 			if !ok {
 				failedAuths++
 				writeLine("535 5.7.8 Authentication credentials invalid")
@@ -280,9 +325,26 @@ func (s *Server) verifyAuthPlain(b64, remoteIP string) (apikey.Principal, bool) 
 	if len(parts) != 3 {
 		return apikey.Principal{}, false
 	}
-	p, ok := s.apiKeys.VerifyKey(parts[2])
+	return s.verifySecret(parts[2], remoteIP)
+}
+
+func (s *Server) verifySecret(secret, remoteIP string) (apikey.Principal, bool) {
+	p, ok := s.apiKeys.VerifyKey(secret)
 	if !ok {
 		return apikey.Principal{}, false
+	}
+	// Accept dedicated smtp keys, or wildcard ("*") admin/dev keys; reject narrow REST-only keys.
+	if p.KeyType != "smtp" {
+		isWildcard := false
+		for _, sc := range p.Scopes {
+			if sc == "*" {
+				isWildcard = true
+				break
+			}
+		}
+		if !isWildcard {
+			return apikey.Principal{}, false
+		}
 	}
 	if !p.HasScope("emails:send") {
 		return apikey.Principal{}, false

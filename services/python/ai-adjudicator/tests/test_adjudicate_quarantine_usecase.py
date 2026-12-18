@@ -168,6 +168,28 @@ class TestAdjudicateQuarantineUseCase(unittest.TestCase):
         self.assertIn("Click here to verify", messages[1]["content"])
         self.assertIn("HTML_HIDDEN_TEXT", messages[1]["content"])
 
+    def test_nats_quarantine_consumer_processes_event_bytes(self) -> None:
+        import json
+        from src.interfaces.nats.quarantine_consumer import process_quarantine_event_bytes
+
+        raw = json.dumps(
+            {
+                "quarantine_id": "qrn_nats_01",
+                "message_id": "msg_nats_01",
+                "workspace_id": "ws_demo",
+                "trust_tier": "T0",
+                "from": "alert@bca-tarif-baru.xyz",
+                "subject": "Konfirmasi Tarif Transfer Baru Rp 150.000",
+                "text_body": "Silakan download undangan.apk segera.",
+                "spam_score": 6.4,
+                "ai_phish_score": 0.72,
+                "ai_threat_category": "phishing",
+                "triggered_symbols": ["DANGEROUS_ATTACHMENT"],
+            }
+        ).encode("utf-8")
+        res = process_quarantine_event_bytes(raw, self.usecase)
+        self.assertEqual(res.recommendation, "block")
+
 
 if __name__ == "__main__":
     unittest.main()

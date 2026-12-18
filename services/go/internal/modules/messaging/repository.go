@@ -1,16 +1,17 @@
 package messaging
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/send-it/sendit-core/internal/infrastructure/persistence"
 )
 
 type MessageRecord struct {
@@ -67,7 +68,7 @@ type TrustProfile struct {
 	AutoFrozen       bool        `json:"auto_frozen"`
 	AdminFrozen      bool        `json:"admin_frozen,omitempty"` // True when frozen by Trust & Safety / KYC / Chargeback (blocks self-unfreeze)
 	FreezeReason     string      `json:"freeze_reason,omitempty"`
-	RecentBlockTimes []time.Time `json:"-"`
+	RecentBlockTimes []time.Time `json:"recent_block_times,omitempty"`
 	UpdatedAt        time.Time   `json:"updated_at"`
 }
 
@@ -119,13 +120,14 @@ type IdempotencyEntry struct {
 
 type diskSnapshot struct {
 	Records      []MessageRecord              `json:"records"`
+	Idempotency  map[string]IdempotencyEntry  `json:"idempotency,omitempty"`
 	Quarantine   map[string]*QuarantineItem   `json:"quarantine"`
 	Suppressions map[string]*SuppressionEntry `json:"suppressions"`
 	Trust        map[string]*TrustProfile     `json:"trust"`
 }
 
-// MemoryStore is a concurrency-safe Phase 1 store with optional atomic JSON disk persistence
-// (SENDIT_DATA_FILE) and clean repository boundaries ready for PostgreSQL 17 pgx swap.
+// MemoryStore is a concurrency-safe store backed by pluggable durable StateBackend
+// (PostgreSQL 17 pgx/v5 `platform_state_snapshots` or atomic JSON file persistence).
 type MemoryStore struct {
 	mu           sync.RWMutex
 	records      []MessageRecord
@@ -134,7 +136,8 @@ type MemoryStore struct {
 	suppressions map[string]*SuppressionEntry // key: workspace_id + ":" + lowercase_email
 	trust        map[string]*TrustProfile
 	maxRecords   int
-	persistPath  string
+	backend      persistence.StateBackend
+	saver        *persistence.DebouncedSaver
 }
 
 func NewMemoryStore(maxRecords int) *MemoryStore {
@@ -152,12 +155,166 @@ func NewPersistentStore(maxRecords int, persistPath string) *MemoryStore {
 		suppressions: make(map[string]*SuppressionEntry),
 		trust:        make(map[string]*TrustProfile),
 		maxRecords:   maxRecords,
-		persistPath:  strings.TrimSpace(persistPath),
+		backend:      persistence.NoopBackend{},
 	}
-	if s.persistPath != "" {
-		s.loadSnapshot()
+	if clean := strings.TrimSpace(persistPath); clean != "" {
+		s.AttachBackend(context.Background(), persistence.NewFileBackend(clean))
 	}
 	return s
+}
+
+// AttachBackend connects PostgreSQL or atomic file persistence, hydrates existing state,
+// and starts a debounced off-lock saver so disk/DB I/O never stalls request mutexes.
+func (s *MemoryStore) AttachBackend(ctx context.Context, backend persistence.StateBackend) {
+	if backend == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.saver != nil {
+		old := s.saver
+		s.saver = nil
+		s.mu.Unlock()
+		_ = old.Close(ctx)
+		s.mu.Lock()
+	}
+	s.backend = backend
+	s.saver = persistence.NewDebouncedSaver("messaging", backend, s.ExportState, 100*time.Millisecond)
+	s.mu.Unlock()
+
+	_ = s.ReloadFromBackend(ctx)
+}
+
+// ReloadFromBackend refreshes in-memory state from the shared backend (PostgreSQL/file).
+func (s *MemoryStore) ReloadFromBackend(ctx context.Context) error {
+	s.mu.RLock()
+	backend := s.backend
+	s.mu.RUnlock()
+	if backend == nil || backend.BackendName() == "memory" {
+		return nil
+	}
+	data, ok, err := backend.LoadNamespace(ctx, "messaging")
+	if err != nil || !ok {
+		return err
+	}
+	return s.ImportState(data)
+}
+
+// Flush synchronously persists any buffered state changes (call during graceful shutdown).
+func (s *MemoryStore) Flush(ctx context.Context) error {
+	s.mu.RLock()
+	saver := s.saver
+	s.mu.RUnlock()
+	if saver == nil {
+		return nil
+	}
+	return saver.Flush(ctx)
+}
+
+// Close flushes pending state and stops the background debounced saver.
+func (s *MemoryStore) Close(ctx context.Context) error {
+	s.mu.Lock()
+	saver := s.saver
+	s.saver = nil
+	s.mu.Unlock()
+	if saver == nil {
+		return nil
+	}
+	return saver.Close(ctx)
+}
+
+// ExportState serializes a race-free deep snapshot of messaging state for durable storage.
+func (s *MemoryStore) ExportState() ([]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	recs := make([]MessageRecord, len(s.records))
+	for i, r := range s.records {
+		recs[i] = cloneRecord(r)
+	}
+	idem := make(map[string]IdempotencyEntry, len(s.idempotency))
+	for k, v := range s.idempotency {
+		idem[k] = v
+	}
+	quars := make(map[string]*QuarantineItem, len(s.quarantine))
+	for k, v := range s.quarantine {
+		cp := cloneQuarantine(v)
+		quars[k] = &cp
+	}
+	supps := make(map[string]*SuppressionEntry, len(s.suppressions))
+	for k, v := range s.suppressions {
+		cp := *v
+		supps[k] = &cp
+	}
+	trusts := make(map[string]*TrustProfile, len(s.trust))
+	for k, v := range s.trust {
+		cp := cloneTrust(v)
+		trusts[k] = &cp
+	}
+
+	return json.Marshal(diskSnapshot{
+		Records:      recs,
+		Idempotency:  idem,
+		Quarantine:   quars,
+		Suppressions: supps,
+		Trust:        trusts,
+	})
+}
+
+// ImportState restores messaging state from a JSON snapshot.
+func (s *MemoryStore) ImportState(data []byte) error {
+	var snap diskSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if snap.Records != nil {
+		s.records = snap.Records
+	}
+	if snap.Idempotency != nil {
+		s.idempotency = snap.Idempotency
+	}
+	if snap.Quarantine != nil {
+		s.quarantine = snap.Quarantine
+	}
+	if snap.Suppressions != nil {
+		s.suppressions = snap.Suppressions
+	}
+	if snap.Trust != nil {
+		s.trust = snap.Trust
+	}
+	return nil
+}
+
+// ReserveIdempotency atomically checks and claims an idempotency key under write lock (fixes TOCTOU race).
+// Returns (existingEntry, true) if already present; otherwise reserves (messageID, status) and returns (entry, false).
+func (s *MemoryStore) ReserveIdempotency(workspaceID, key, messageID, status string) (IdempotencyEntry, bool) {
+	if strings.TrimSpace(key) == "" {
+		return IdempotencyEntry{}, false
+	}
+	k := workspaceID + ":" + strings.TrimSpace(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.idempotency[k]; ok {
+		return existing, true
+	}
+	// Evict stale >24h entries when map grows large to prevent unbounded memory leaks.
+	if len(s.idempotency) > 10000 {
+		cutoff := time.Now().UTC().Add(-24 * time.Hour)
+		for ik, iv := range s.idempotency {
+			if iv.CreatedAt.Before(cutoff) {
+				delete(s.idempotency, ik)
+			}
+		}
+	}
+	entry := IdempotencyEntry{
+		MessageID: messageID,
+		Status:    status,
+		CreatedAt: time.Now().UTC(),
+	}
+	s.idempotency[k] = entry
+	s.saveSnapshotLocked()
+	return entry, false
 }
 
 func NewMessageID() string {
@@ -686,45 +843,7 @@ func (s *MemoryStore) ScrubSubjectPII(workspaceID, email string) int {
 }
 
 func (s *MemoryStore) saveSnapshotLocked() {
-	if s.persistPath == "" {
-		return
-	}
-	snap := diskSnapshot{
-		Records:      s.records,
-		Quarantine:   s.quarantine,
-		Suppressions: s.suppressions,
-		Trust:        s.trust,
-	}
-	data, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
-		return
-	}
-	_ = os.MkdirAll(filepath.Dir(s.persistPath), 0o750)
-	tmp := s.persistPath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o640); err == nil {
-		_ = os.Rename(tmp, s.persistPath)
-	}
-}
-
-func (s *MemoryStore) loadSnapshot() {
-	data, err := os.ReadFile(s.persistPath)
-	if err != nil {
-		return
-	}
-	var snap diskSnapshot
-	if err := json.Unmarshal(data, &snap); err != nil {
-		return
-	}
-	if snap.Records != nil {
-		s.records = snap.Records
-	}
-	if snap.Quarantine != nil {
-		s.quarantine = snap.Quarantine
-	}
-	if snap.Suppressions != nil {
-		s.suppressions = snap.Suppressions
-	}
-	if snap.Trust != nil {
-		s.trust = snap.Trust
+	if s.saver != nil {
+		s.saver.MarkDirty()
 	}
 }

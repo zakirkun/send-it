@@ -122,6 +122,11 @@ func (s *Server) handlePublicSavePreferences(w http.ResponseWriter, r *http.Requ
 		_ = s.guard.AddSuppression(r.Context(), wsID, email, "unsubscribe")
 		s.enterprise.AppendAudit(wsID, "subscriber:"+email, "preferences.global_unsubscribe", email, "Synced to UU PDP Consent Ledger & Suppression")
 	} else {
+		// Re-subscribing clears prior "unsubscribe" suppressions while preserving hard_bounce/spam_complaint/spam_trap (S4-07).
+		if sup, exists := s.messages.GetSuppression(wsID, email); exists && sup.Reason == "unsubscribe" {
+			s.messages.RemoveSuppression(wsID, email)
+			_ = s.guard.RemoveSuppression(r.Context(), wsID, email)
+		}
 		s.enterprise.AppendAudit(wsID, "subscriber:"+email, "preferences.updated", email, "Frequency="+saved.Frequency)
 	}
 	writeJSON(w, http.StatusOK, saved)

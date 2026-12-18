@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -105,6 +106,7 @@ type AlertRule struct {
 	Channel         string     `json:"channel"` // slack | discord | telegram | webhook | email
 	Destination     string     `json:"destination"`
 	Enabled         bool       `json:"enabled"`
+	CooldownMinutes int        `json:"cooldown_minutes,omitempty"`
 	LastTriggeredAt *time.Time `json:"last_triggered_at,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 }
@@ -156,6 +158,9 @@ type HealthCoachReport struct {
 	EvaluatedAt time.Time         `json:"evaluated_at"`
 }
 
+// AlertEmailSender dispatches real alert emails via the Native Linux MTA when channel=="email".
+type AlertEmailSender func(ctx context.Context, to, subject, body string) error
+
 type Manager struct {
 	mu          sync.RWMutex
 	tokenSecret []byte
@@ -166,6 +171,14 @@ type Manager struct {
 	alertRules  map[string]*AlertRule
 	deliveries  map[string][]AlertDelivery
 	httpClient  *http.Client
+	emailSender AlertEmailSender
+}
+
+// SetAlertEmailSender wires real email alert delivery via the platform MTA.
+func (m *Manager) SetAlertEmailSender(fn AlertEmailSender) {
+	m.mu.Lock()
+	m.emailSender = fn
+	m.mu.Unlock()
 }
 
 func clonePrefConfig(c *PreferenceCenterConfig) PreferenceCenterConfig {
@@ -648,6 +661,9 @@ func (m *Manager) RunAutoSunset(workspaceID string) (sunsetEmails []string, poli
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sp := m.ensureSunsetPolicyLocked(workspaceID)
+	if !sp.Enabled {
+		return nil, *sp
+	}
 	now := time.Now().UTC()
 	cutoff := now.AddDate(0, 0, -sp.InactiveDays)
 
@@ -655,6 +671,7 @@ func (m *Manager) RunAutoSunset(workspaceID string) (sunsetEmails []string, poli
 		if c.WorkspaceID != workspaceID || c.AutoSunsetted {
 			continue
 		}
+		c.Score, c.Tier = computeEngagementScore(c.EmailsSent, c.EmailsOpened, c.EmailsClicked, c.LastOpenedAt)
 		inactive := c.LastOpenedAt == nil || c.LastOpenedAt.Before(cutoff)
 		if inactive && c.EmailsSent >= sp.MinSendsWithoutOpen && c.Tier == "Cold" {
 			c.AutoSunsetted = true
@@ -669,6 +686,53 @@ func (m *Manager) RunAutoSunset(workspaceID string) (sunsetEmails []string, poli
 	}
 	sort.Strings(sunsetEmails)
 	return sunsetEmails, *sp
+}
+
+// RunAutoSunsetAll executes daily auto-sunset sweeps across every workspace with an enabled policy.
+func (m *Manager) RunAutoSunsetAll() map[string][]string {
+	m.mu.RLock()
+	wsIDs := make([]string, 0, len(m.sunsets))
+	for wsID, sp := range m.sunsets {
+		if sp.Enabled {
+			wsIDs = append(wsIDs, wsID)
+		}
+	}
+	m.mu.RUnlock()
+
+	results := make(map[string][]string)
+	for _, wsID := range wsIDs {
+		emails, _ := m.RunAutoSunset(wsID)
+		if len(emails) > 0 {
+			results[wsID] = emails
+		}
+	}
+	return results
+}
+
+// IsSubscriberBlocked checks subscriber pause & global opt-out / topic preferences before broadcast sends.
+func (m *Manager) IsSubscriberBlocked(workspaceID, email, topicSlug string) (bool, string) {
+	key := workspaceID + ":" + strings.ToLower(strings.TrimSpace(email))
+	m.mu.RLock()
+	pref, ok := m.prefs[key]
+	if !ok {
+		m.mu.RUnlock()
+		return false, ""
+	}
+	cp := cloneSubPref(pref)
+	m.mu.RUnlock()
+
+	if cp.GlobalUnsubscribed {
+		return true, "subscriber opted out of all communications"
+	}
+	if cp.PausedUntil != nil && cp.PausedUntil.After(time.Now().UTC()) {
+		return true, "subscriber paused broadcasts until " + cp.PausedUntil.Format(time.RFC3339)
+	}
+	if topicSlug != "" && cp.SubscribedTopics != nil {
+		if allowed, exists := cp.SubscribedTopics[strings.ToLower(strings.TrimSpace(topicSlug))]; exists && !allowed {
+			return true, "subscriber opted out of topic " + topicSlug
+		}
+	}
+	return false, ""
 }
 
 // --- 3. Proactive Workspace Alerts ---
@@ -742,12 +806,51 @@ func (m *Manager) DispatchTestAlert(ctx context.Context, workspaceID, ruleID str
 	rule := *r
 	m.mu.RUnlock()
 
-	now := time.Now().UTC()
 	summary := fmt.Sprintf("[Send-It Alert Test] %s (%s >= %.2f%%) for workspace %s", rule.Name, rule.TriggerType, rule.ThresholdPct, workspaceID)
+	return m.deliverAlert(ctx, rule, summary), nil
+}
+
+// EvaluateTrigger checks all enabled alert rules for (workspaceID, triggerType), enforces cooldown
+// deduplication, and dispatches alerts via webhook/Slack/Discord, Telegram Bot API, or Email.
+func (m *Manager) EvaluateTrigger(ctx context.Context, workspaceID, triggerType string, observedValue float64, detail string) []AlertDelivery {
+	now := time.Now().UTC()
+	trig := strings.ToLower(strings.TrimSpace(triggerType))
+
+	m.mu.RLock()
+	matched := make([]AlertRule, 0)
+	for _, r := range m.alertRules {
+		if !r.Enabled || r.WorkspaceID != workspaceID || strings.ToLower(r.TriggerType) != trig {
+			continue
+		}
+		if observedValue < r.ThresholdPct {
+			continue
+		}
+		cooldown := r.CooldownMinutes
+		if cooldown <= 0 {
+			cooldown = 15
+		}
+		if r.LastTriggeredAt != nil && now.Sub(*r.LastTriggeredAt) < time.Duration(cooldown)*time.Minute {
+			continue
+		}
+		matched = append(matched, *r)
+	}
+	m.mu.RUnlock()
+
+	deliveries := make([]AlertDelivery, 0, len(matched))
+	for _, rule := range matched {
+		summary := fmt.Sprintf("[Send-It Alert] %s: %s observed=%.2f (threshold=%.2f) — %s",
+			rule.Name, rule.TriggerType, observedValue, rule.ThresholdPct, detail)
+		deliveries = append(deliveries, m.deliverAlert(ctx, rule, summary))
+	}
+	return deliveries
+}
+
+func (m *Manager) deliverAlert(ctx context.Context, rule AlertRule, summary string) AlertDelivery {
+	now := time.Now().UTC()
 	del := AlertDelivery{
 		ID:          newID("ald"),
 		RuleID:      rule.ID,
-		WorkspaceID: workspaceID,
+		WorkspaceID: rule.WorkspaceID,
 		TriggerType: rule.TriggerType,
 		Channel:     rule.Channel,
 		Destination: rule.Destination,
@@ -756,20 +859,24 @@ func (m *Manager) DispatchTestAlert(ctx context.Context, workspaceID, ruleID str
 		CreatedAt:   now,
 	}
 
-	// If destination is an HTTP/HTTPS webhook (e.g., Slack/Discord/Webhook URL), validate SSRF & dispatch!
-	if strings.HasPrefix(rule.Destination, "http://") || strings.HasPrefix(rule.Destination, "https://") {
-		if _, urlErr := netguard.ValidateOutboundURL(rule.Destination); urlErr != nil {
+	dest := strings.TrimSpace(rule.Destination)
+	channel := strings.ToLower(strings.TrimSpace(rule.Channel))
+
+	switch {
+	case strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://"):
+		if _, urlErr := netguard.ValidateOutboundURL(dest); urlErr != nil {
 			del.Status = "failed"
 			del.Summary = summary + " (blocked unsafe destination URL: " + urlErr.Error() + ")"
 		} else {
 			body, _ := json.Marshal(map[string]any{
 				"text":         summary,
-				"workspace_id": workspaceID,
+				"content":      summary,
+				"workspace_id": rule.WorkspaceID,
 				"rule_id":      rule.ID,
 				"trigger_type": rule.TriggerType,
 				"threshold":    rule.ThresholdPct,
 			})
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, rule.Destination, bytes.NewReader(body))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, dest, bytes.NewReader(body))
 			if err == nil {
 				req.Header.Set("Content-Type", "application/json")
 				resp, postErr := m.httpClient.Do(req)
@@ -787,18 +894,51 @@ func (m *Manager) DispatchTestAlert(ctx context.Context, workspaceID, ruleID str
 				}
 			}
 		}
+
+	case channel == "telegram":
+		if botToken := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")); botToken != "" {
+			tgURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", botToken)
+			body, _ := json.Marshal(map[string]string{"chat_id": dest, "text": summary})
+			if req, err := http.NewRequestWithContext(ctx, http.MethodPost, tgURL, bytes.NewReader(body)); err == nil {
+				req.Header.Set("Content-Type", "application/json")
+				if resp, postErr := m.httpClient.Do(req); postErr == nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+					_ = resp.Body.Close()
+					del.HTTPStatus = resp.StatusCode
+					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+						del.Status = "sent"
+					} else {
+						del.Status = "failed"
+					}
+				} else {
+					del.Status = "failed"
+				}
+			}
+		}
+
+	case channel == "email" && strings.Contains(dest, "@"):
+		m.mu.RLock()
+		sender := m.emailSender
+		m.mu.RUnlock()
+		if sender != nil {
+			if err := sender(ctx, dest, "[Send-It Alert] "+rule.Name, summary); err == nil {
+				del.Status = "sent"
+			} else {
+				del.Status = "failed"
+			}
+		}
 	}
 
 	m.mu.Lock()
 	if existing, ok := m.alertRules[rule.ID]; ok {
 		existing.LastTriggeredAt = &now
 	}
-	m.deliveries[workspaceID] = append([]AlertDelivery{del}, m.deliveries[workspaceID]...)
-	if len(m.deliveries[workspaceID]) > 50 {
-		m.deliveries[workspaceID] = m.deliveries[workspaceID][:50]
+	m.deliveries[rule.WorkspaceID] = append([]AlertDelivery{del}, m.deliveries[rule.WorkspaceID]...)
+	if len(m.deliveries[rule.WorkspaceID]) > 50 {
+		m.deliveries[rule.WorkspaceID] = m.deliveries[rule.WorkspaceID][:50]
 	}
 	m.mu.Unlock()
-	return del, nil
+	return del
 }
 
 // --- 4. Deliverability Health Coach (0-100 Actionable Advisor) ---

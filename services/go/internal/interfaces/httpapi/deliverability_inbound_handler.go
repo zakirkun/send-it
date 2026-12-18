@@ -1,13 +1,17 @@
 package httpapi
 
 import (
+	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/send-it/sendit-core/internal/application/dto"
+	"github.com/send-it/sendit-core/internal/infrastructure/analytics"
 	"github.com/send-it/sendit-core/internal/infrastructure/guard"
 	"github.com/send-it/sendit-core/internal/modules/audience"
 	"github.com/send-it/sendit-core/internal/modules/inbound"
@@ -27,6 +31,7 @@ func (s *Server) registerDeliverabilityAndInboundRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/deliverability/dmarc-rua", s.handleListDMARCRUA)
 	mux.HandleFunc("POST /v1/deliverability/feedback", s.handleRecordFeedback)
 	mux.HandleFunc("GET /v1/deliverability/reputation", s.handleGetReputation)
+	mux.HandleFunc("POST /v1/internal/kumomta/events", s.handleKumoMTAWebhook)
 
 	// Dynamic Segments & A/B Split Campaigns
 	mux.HandleFunc("POST /v1/audiences/{id}/segments/evaluate", s.handleEvaluateSegment)
@@ -198,10 +203,16 @@ func (s *Server) handleRecordFeedback(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if snap.CircuitBreakerTrip {
+		// Automatically freeze workspace on deliverability circuit breaker trip (S4-12) + fire proactive alert (S4-06).
+		frozen := true
+		reason := fmt.Sprintf("Deliverability circuit breaker tripped (complaint=%.2f%%, bounce=%.2f%%)", snap.ComplaintRatePct, snap.BounceRatePct)
+		s.messages.SetTrustProfileAdmin(principal.WorkspaceID, "", &frozen, reason)
+		s.engagement.EvaluateTrigger(r.Context(), principal.WorkspaceID, "circuit_breaker", 100, reason)
 		s.webhooks.Emit(principal.WorkspaceID, "guard.circuit_breaker_triggered", map[string]any{
 			"workspace_id":       principal.WorkspaceID,
 			"complaint_rate_pct": snap.ComplaintRatePct,
 			"bounce_rate_pct":    snap.BounceRatePct,
+			"auto_frozen":        true,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -209,6 +220,75 @@ func (s *Server) handleRecordFeedback(w http.ResponseWriter, r *http.Request) {
 		"reputation":      snap,
 		"auto_suppressed": shouldSuppress,
 	})
+}
+
+// handleKumoMTAWebhook ingests real delivery/bounce/transient logs pushed by KumoMTA HTTP log hook (S2-12).
+func (s *Server) handleKumoMTAWebhook(w http.ResponseWriter, r *http.Request) {
+	expectedTok := strings.TrimSpace(os.Getenv("INTERNAL_GUARD_TOKEN"))
+	if expectedTok != "" {
+		provided := strings.TrimSpace(r.Header.Get("X-Internal-Token"))
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(expectedTok)) != 1 {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid X-Internal-Token.")
+			return
+		}
+	}
+	var ev struct {
+		Type        string `json:"type"` // Delivery | Bounce | TransientFailure
+		WorkspaceID string `json:"workspace_id"`
+		MessageID   string `json:"message_id"`
+		Recipient   string `json:"recipient"`
+		Sender      string `json:"sender"`
+		Response    struct {
+			Code     int    `json:"code"`
+			Enhanced string `json:"enhanced_code"`
+			Content  string `json:"content"`
+		} `json:"response"`
+		EgressIP string `json:"egress_ip"`
+	}
+	if err := decodeJSON(r, &ev); err != nil || strings.TrimSpace(ev.Recipient) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_payload", "Malformed KumoMTA event payload.")
+		return
+	}
+	wsID := strings.TrimSpace(ev.WorkspaceID)
+	if wsID == "" {
+		wsID = "ws_dev_default"
+	}
+	rcptDom := extractSenderDomain(ev.Recipient)
+	isp := analytics.ClassifyISP(rcptDom)
+	switch strings.ToLower(strings.TrimSpace(ev.Type)) {
+	case "delivery":
+		s.deliverability.RecordDelivery(wsID, 1)
+		s.webhooks.Emit(wsID, "email.delivered", map[string]any{
+			"message_id": ev.MessageID, "recipient": ev.Recipient, "isp": isp, "egress_ip": ev.EgressIP,
+		})
+		if s.analytics != nil && s.analytics.Enabled() {
+			s.analytics.EnqueueEmailEvent(analytics.EmailEventRow{
+				EventID: "kumo_" + ev.MessageID, MessageID: ev.MessageID, WorkspaceID: wsID,
+				StreamType: "transactional", DomainName: extractSenderDomain(ev.Sender),
+				RecipientHash: analytics.HashEmailSHA256(ev.Recipient), RecipientDomain: rcptDom,
+				RecipientISP: isp, EventType: "delivered", DeliveryBackend: "kumomta",
+				EgressIP: ev.EgressIP, SMTPCode: uint16(ev.Response.Code),
+			})
+		}
+	case "bounce", "transientfailure":
+		rfc := ev.Response.Enhanced
+		if rfc == "" {
+			rfc = fmt.Sprintf("%d %s", ev.Response.Code, ev.Response.Content)
+		}
+		fb, snap, shouldSuppress := s.deliverability.ClassifyAndRecordFeedback(wsID, ev.Recipient, rfc, "", isp, 0)
+		if shouldSuppress {
+			s.messages.AddSuppression(wsID, fb.Recipient, fb.EventType, fb.RFCStatus)
+			_ = s.guard.AddSuppression(r.Context(), wsID, fb.Recipient, fb.EventType)
+		}
+		if snap.CircuitBreakerTrip {
+			frozen := true
+			s.messages.SetTrustProfileAdmin(wsID, "", &frozen, "KumoMTA bounce circuit breaker tripped")
+		}
+		s.webhooks.Emit(wsID, "email."+fb.EventType, map[string]any{
+			"message_id": ev.MessageID, "recipient": fb.Recipient, "rfc_status": fb.RFCStatus, "isp": isp,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ingested": true, "workspace_id": wsID, "type": ev.Type})
 }
 
 func (s *Server) handleGetReputation(w http.ResponseWriter, r *http.Request) {

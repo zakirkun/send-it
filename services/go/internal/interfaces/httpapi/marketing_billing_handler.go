@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/send-it/sendit-core/internal/application/dto"
@@ -14,6 +16,8 @@ import (
 	"github.com/send-it/sendit-core/internal/modules/campaign"
 	"github.com/send-it/sendit-core/internal/modules/verifier"
 )
+
+var htmlHrefRe = regexp.MustCompile(`(?i)(href\s*=\s*")((?:https?)://[^"]+)(")`)
 
 func (s *Server) registerMarketingAndBillingRoutes(mux *http.ServeMux) {
 	// Deep Email Verifier
@@ -299,8 +303,11 @@ func (s *Server) handleSendCampaign(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.enforceRateLimit(w, principal, 1) {
+		return
+	}
 	tp := s.messages.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
-	if tp.AutoFrozen {
+	if tp.AutoFrozen || tp.AdminFrozen {
 		writeError(w, http.StatusUnprocessableEntity, "workspace_frozen", tp.FreezeReason)
 		return
 	}
@@ -308,6 +315,11 @@ func (s *Server) handleSendCampaign(w http.ResponseWriter, r *http.Request) {
 	cmp, found := s.campaigns.GetCampaign(principal.WorkspaceID, r.PathValue("id"))
 	if !found {
 		writeError(w, http.StatusNotFound, "not_found", "Campaign not found.")
+		return
+	}
+	// Block launching preflight_failed campaigns or re-sending already completed campaigns (S4-11).
+	if cmp.Status != "draft" && cmp.Status != "preflight_passed" {
+		writeError(w, http.StatusConflict, "invalid_campaign_state", "Campaign in status '"+cmp.Status+"' cannot be sent (must be draft or preflight_passed).")
 		return
 	}
 	aud, _ := s.audiences.GetAudience(principal.WorkspaceID, cmp.AudienceID)
@@ -349,9 +361,17 @@ func (s *Server) handleSendCampaign(w http.ResponseWriter, r *http.Request) {
 
 	stats := campaign.CampaignStats{}
 	var sampleUnsubToken string
+	mktStream, hasMktStream := s.customerPortal.GetStream(principal.WorkspaceID, "mkt-default")
+	trackOpens := !hasMktStream || mktStream.TrackOpens
+	trackClicks := !hasMktStream || mktStream.TrackClicks
 
-	for _, c := range contacts {
+	for idx, c := range contacts {
 		if c.ConsentStatus != "subscribed" || c.ErasedAt != nil {
+			stats.SkippedSuppressed++
+			continue
+		}
+		// Honor Hosted Preference Center topic opt-outs & 30-day pause (S4-07).
+		if blocked, _ := s.engagement.IsSubscriberBlocked(principal.WorkspaceID, c.Email, "marketing"); blocked {
 			stats.SkippedSuppressed++
 			continue
 		}
@@ -388,10 +408,51 @@ func (s *Server) handleSendCampaign(w http.ResponseWriter, r *http.Request) {
 			vars[k] = v
 		}
 
-		renderedSubj := campaign.RenderVariables(cmp.Subject, vars)
-		renderedHTML := campaign.RenderVariables(cmp.HTMLBody, vars) +
-			fmt.Sprintf(`<br><p style="font-size:11px;color:#71717a;">%s · <a href="%s">Unsubscribe</a></p><img src="%s" width="1" height="1" alt="" />`,
-				aud.PhysicalAddress, unsubURL, openPixelURL)
+		// Apply A/B Split Testing subject & variant tracking when enabled (S4-11).
+		rawSubj := cmp.Subject
+		if cmp.ABTest != nil && cmp.ABTest.Enabled && len(cmp.ABTest.Variants) >= 2 {
+			splitA := cmp.ABTest.Variants[0].SplitPct
+			if splitA <= 0 || splitA >= 100 {
+				splitA = 50
+			}
+			varIdx := 0
+			if (idx*100)/max(1, len(contacts)) >= splitA {
+				varIdx = 1
+			}
+			if strings.TrimSpace(cmp.ABTest.Variants[varIdx].Subject) != "" {
+				rawSubj = cmp.ABTest.Variants[varIdx].Subject
+			}
+		}
+
+		renderedSubj := campaign.RenderVariables(rawSubj, vars)
+		renderedHTML := campaign.RenderVariables(cmp.HTMLBody, vars)
+		// Rewrite HTTP(S) anchor links to signed click tracking links when TrackClicks enabled (S4-11).
+		if trackClicks {
+			renderedHTML = htmlHrefRe.ReplaceAllStringFunc(renderedHTML, func(match string) string {
+				parts := htmlHrefRe.FindStringSubmatch(match)
+				if len(parts) < 4 || strings.Contains(parts[2], "/t/unsub/") {
+					return match
+				}
+				clkTok, err := s.tracking.Encode(tracking.TokenPayload{
+					Purpose:     tracking.PurposeClick,
+					WorkspaceID: principal.WorkspaceID,
+					CampaignID:  cmp.ID,
+					MessageID:   cmp.ID + "_" + c.ID,
+					Email:       c.Email,
+					TargetURL:   parts[2],
+				})
+				if err != nil {
+					return match
+				}
+				return fmt.Sprintf(`%s%s/t/click/%s%s`, parts[1], s.publicBaseURL, clkTok, parts[3])
+			})
+		}
+		pixelTag := ""
+		if trackOpens {
+			pixelTag = fmt.Sprintf(`<img src="%s" width="1" height="1" alt="" />`, openPixelURL)
+		}
+		renderedHTML += fmt.Sprintf(`<br><p style="font-size:11px;color:#71717a;">%s · <a href="%s">Unsubscribe</a></p>%s`,
+			aud.PhysicalAddress, unsubURL, pixelTag)
 		renderedText := campaign.RenderVariables(cmp.TextBody, vars) +
 			fmt.Sprintf("\n\n%s\nUnsubscribe: %s", aud.PhysicalAddress, unsubURL)
 
@@ -432,6 +493,7 @@ func (s *Server) handleTrackOpen(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSuffix(r.PathValue("token"), ".gif")
 	if payload, err := s.tracking.DecodeForPurpose(token, tracking.PurposeOpen); err == nil {
 		s.campaigns.IncrementEngagement(payload.CampaignID, "open")
+		_, _ = s.engagement.RecordEngagementEvent(payload.WorkspaceID, payload.Email, "", "opened", "Campaign "+payload.CampaignID)
 		s.webhooks.Emit(payload.WorkspaceID, "email.opened", map[string]any{
 			"campaign_id": payload.CampaignID,
 			"message_id":  payload.MessageID,
@@ -451,6 +513,7 @@ func (s *Server) handleTrackClick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.campaigns.IncrementEngagement(payload.CampaignID, "click")
+	_, _ = s.engagement.RecordEngagementEvent(payload.WorkspaceID, payload.Email, "", "clicked", payload.TargetURL)
 	s.webhooks.Emit(payload.WorkspaceID, "email.clicked", map[string]any{
 		"campaign_id": payload.CampaignID,
 		"message_id":  payload.MessageID,
@@ -542,7 +605,26 @@ func (s *Server) handleMidtransWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_signature", "Midtrans SHA-512 signature mismatch.")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"received": true, "order_id": payload.OrderID, "status": payload.TransactionStatus})
+	// Parse optional workspace_id & plan_code from order_id convention ("sub:<wsID>:<plan>:<nonce>")
+	var appliedSub *billing.Subscription
+	duplicate := false
+	if parts := strings.Split(payload.OrderID, ":"); len(parts) >= 3 && parts[0] == "sub" {
+		if sub, dup, err := s.billing.ApplyPaymentWebhook("midtrans", payload.OrderID+":"+payload.TransactionStatus, parts[1], parts[2], "IDR", payload.TransactionStatus); err == nil {
+			appliedSub = &sub
+			duplicate = dup
+			if sub.Status == "chargeback_frozen" {
+				frozen := true
+				s.messages.SetTrustProfileAdmin(parts[1], "", &frozen, "Midtrans chargeback/dispute on order "+payload.OrderID)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"received":     true,
+		"order_id":     payload.OrderID,
+		"status":       payload.TransactionStatus,
+		"duplicate":    duplicate,
+		"subscription": appliedSub,
+	})
 }
 
 func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
@@ -560,5 +642,36 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_signature", "Stripe webhook signature mismatch.")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"received": true})
+	var stripeEvt struct {
+		ID   string `json:"id"`
+		Type string `json:"type"`
+		Data struct {
+			Object struct {
+				Metadata map[string]string `json:"metadata"`
+			} `json:"object"`
+		} `json:"data"`
+	}
+	var appliedSub *billing.Subscription
+	duplicate := false
+	if err := json.Unmarshal(rawBytes, &stripeEvt); err == nil {
+		wsID := strings.TrimSpace(stripeEvt.Data.Object.Metadata["workspace_id"])
+		planCode := strings.TrimSpace(stripeEvt.Data.Object.Metadata["plan_code"])
+		if wsID != "" {
+			if sub, dup, appErr := s.billing.ApplyPaymentWebhook("stripe", stripeEvt.ID, wsID, planCode, "USD", stripeEvt.Type); appErr == nil {
+				appliedSub = &sub
+				duplicate = dup
+				if sub.Status == "chargeback_frozen" {
+					frozen := true
+					s.messages.SetTrustProfileAdmin(wsID, "", &frozen, "Stripe dispute "+stripeEvt.ID)
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"received":     true,
+		"event_id":     stripeEvt.ID,
+		"event_type":   stripeEvt.Type,
+		"duplicate":    duplicate,
+		"subscription": appliedSub,
+	})
 }

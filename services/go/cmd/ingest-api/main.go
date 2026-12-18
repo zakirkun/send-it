@@ -12,6 +12,7 @@ import (
 	"github.com/send-it/sendit-core/internal/infrastructure/config"
 	"github.com/send-it/sendit-core/internal/infrastructure/guard"
 	"github.com/send-it/sendit-core/internal/infrastructure/mta"
+	"github.com/send-it/sendit-core/internal/infrastructure/platform"
 	"github.com/send-it/sendit-core/internal/interfaces/httpapi"
 	"github.com/send-it/sendit-core/internal/modules/apikey"
 	"github.com/send-it/sendit-core/internal/modules/messaging"
@@ -31,13 +32,25 @@ func main() {
 		os.Exit(1)
 	}
 
-	srv := httpapi.NewServer(
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Bootstrap PostgreSQL (pgx/v5 + migrations), Valkey (GCRA + Pub/Sub), NATS JetStream, and ClickHouse OLAP.
+	rt := platform.Bootstrap(ctx, cfg.DataStoresConfig, logger)
+	defer rt.Close()
+
+	srv := httpapi.NewServerWithRuntime(
+		cfg,
+		rt,
 		apikey.NewFromEnv(),
 		guard.NewHTTPClient(cfg.GuardEngineURL),
-		messaging.NewPersistentStore(1000, cfg.StateFilePath),
+		messaging.NewMemoryStore(1000),
 		mailer,
 		logger,
 	)
+
+	// Start background workers (scheduled sends, delayed drips, proactive alerts, daily warmup & auto-sunset).
+	srv.StartWorkers(ctx)
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -49,22 +62,22 @@ func main() {
 		MaxHeaderBytes:    1 << 20,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		logger.Info("shutting down ingest-api gracefully")
 		_ = httpServer.Shutdown(shutdownCtx)
+		srv.Close(shutdownCtx)
 	}()
 
 	logger.Info("Send-It Go ingest-api listening",
 		"addr", cfg.ListenAddr,
 		"guard_url", cfg.GuardEngineURL,
 		"mail_driver", mailer.Driver(),
-		"data_file", cfg.StateFilePath,
+		"state_backend", rt.Backend.BackendName(),
+		"nats_enabled", rt.Bus != nil && rt.Bus.Enabled(),
+		"clickhouse_enabled", rt.Analytics != nil && rt.Analytics.Enabled(),
 		"dev_mode", config.IsDevMode(),
 	)
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {

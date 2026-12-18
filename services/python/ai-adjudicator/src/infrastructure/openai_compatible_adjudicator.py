@@ -7,6 +7,11 @@ import json
 import re
 import urllib.request
 
+try:
+    import httpx  # type: ignore
+except ImportError:  # pragma: no cover
+    httpx = None
+
 from src.domain.entities import AdjudicationVerdict, QuarantineMessage, Recommendation
 from src.infrastructure.config import AdjudicatorConfig
 
@@ -90,18 +95,32 @@ class OpenAICompatibleAdjudicator:
         if self._config.llm_api_key:
             headers["Authorization"] = f"Bearer {self._config.llm_api_key}"
 
-        http_req = urllib.request.Request(
-            self._config.llm_api_url,
-            data=body,
-            headers=headers,
-            method="POST",
-        )
-        with urllib.request.urlopen(http_req, timeout=self._config.request_timeout_seconds) as resp:
-            payload = json.loads(resp.read(1_048_576).decode("utf-8"))
+        if httpx is not None:
+            with httpx.Client(timeout=self._config.request_timeout_seconds) as client:
+                resp = client.post(self._config.llm_api_url, content=body, headers=headers)
+                resp.raise_for_status()
+                payload = resp.json()
+        else:
+            http_req = urllib.request.Request(
+                self._config.llm_api_url,
+                data=body,
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(http_req, timeout=self._config.request_timeout_seconds) as resp:
+                payload = json.loads(resp.read(1_048_576).decode("utf-8"))
 
+        # Support OpenAI (`choices`), Ollama (`message`/`response`), and Gemini (`candidates`) shapes.
         raw_content = (
             payload.get("choices", [{}])[0].get("message", {}).get("content")
             or payload.get("message", {}).get("content")
+            or payload.get("response")
+            or (
+                payload.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text")
+            )
             or ""
         )
         if not isinstance(raw_content, str) or not raw_content.strip():

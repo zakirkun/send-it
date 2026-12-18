@@ -167,8 +167,9 @@ type ScheduledEmail struct {
 	Locale          string         `json:"locale,omitempty"`
 	Variables       map[string]any `json:"variables,omitempty"`
 	SendAt          time.Time      `json:"send_at"`
-	Status          string         `json:"status"` // scheduled | dispatched | cancelled
+	Status          string         `json:"status"` // scheduled | dispatching | dispatched | cancelled | failed | blocked
 	MessageID       string         `json:"message_id,omitempty"`
+	ErrorDetail     string         `json:"error_detail,omitempty"`
 	CreatedAt       time.Time      `json:"created_at"`
 }
 
@@ -1084,6 +1085,9 @@ func (m *Manager) ScheduleEmail(se ScheduledEmail) (ScheduledEmail, error) {
 	if se.SendAt.After(now.Add(72 * time.Hour)) {
 		return ScheduledEmail{}, errors.New("send_at cannot exceed 72 hours into the future")
 	}
+	if st, ok := m.GetStream(se.WorkspaceID, se.Stream); ok && st.ZeroBodyRetention && (se.HTML != "" || se.Text != "") {
+		return ScheduledEmail{}, errors.New("cannot schedule raw email bodies on a zero_body_retention stream")
+	}
 	se.ID = newID("sch")
 	se.Status = "scheduled"
 	se.CreatedAt = now
@@ -1121,7 +1125,23 @@ func (m *Manager) CancelScheduled(workspaceID, id string) (ScheduledEmail, error
 	return cloneScheduled(s), nil
 }
 
-func (m *Manager) MarkScheduledDispatched(workspaceID, id, msgID string) (ScheduledEmail, error) {
+// ClaimDueScheduled atomically transitions all due scheduled emails to "dispatching".
+func (m *Manager) ClaimDueScheduled(now time.Time) []ScheduledEmail {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	due := make([]ScheduledEmail, 0)
+	for _, s := range m.scheduled {
+		if s.Status == "scheduled" && !s.SendAt.After(now) {
+			s.Status = "dispatching"
+			due = append(due, cloneScheduled(s))
+		}
+	}
+	sort.Slice(due, func(i, j int) bool { return due[i].SendAt.Before(due[j].SendAt) })
+	return due
+}
+
+// ClaimScheduledByID atomically claims a single scheduled email for immediate dispatch.
+func (m *Manager) ClaimScheduledByID(workspaceID, id string) (ScheduledEmail, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.scheduled[id]
@@ -1129,6 +1149,34 @@ func (m *Manager) MarkScheduledDispatched(workspaceID, id, msgID string) (Schedu
 		return ScheduledEmail{}, errors.New("scheduled email not found")
 	}
 	if s.Status != "scheduled" {
+		return ScheduledEmail{}, errors.New("scheduled email is already " + s.Status)
+	}
+	s.Status = "dispatching"
+	return cloneScheduled(s), nil
+}
+
+// MarkScheduledOutcome records the final dispatch result (dispatched | blocked | failed).
+func (m *Manager) MarkScheduledOutcome(workspaceID, id, status, msgID, errDetail string) (ScheduledEmail, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.scheduled[id]
+	if !ok || s.WorkspaceID != workspaceID {
+		return ScheduledEmail{}, errors.New("scheduled email not found")
+	}
+	s.Status = status
+	s.MessageID = msgID
+	s.ErrorDetail = errDetail
+	return cloneScheduled(s), nil
+}
+
+func (m *Manager) MarkScheduledDispatched(workspaceID, id, msgID string) (ScheduledEmail, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.scheduled[id]
+	if !ok || s.WorkspaceID != workspaceID {
+		return ScheduledEmail{}, errors.New("scheduled email not found")
+	}
+	if s.Status != "scheduled" && s.Status != "dispatching" {
 		return ScheduledEmail{}, errors.New("scheduled email is already " + s.Status)
 	}
 	s.Status = "dispatched"

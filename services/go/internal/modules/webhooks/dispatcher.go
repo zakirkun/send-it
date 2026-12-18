@@ -54,13 +54,27 @@ type Delivery struct {
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
+type webhookJob struct {
+	ep  Endpoint
+	del *Delivery
+}
+
+// FailureStreakHook notifies proactive workspace alerting when consecutive deliveries fail.
+type FailureStreakHook func(workspaceID string, consecutiveFailures int, endpointURL string)
+
 type Dispatcher struct {
-	mu           sync.RWMutex
-	endpoints    map[string]*Endpoint
-	deliveries   []*Delivery
-	client       *http.Client
-	retryDelays  []time.Duration
-	maxHistory   int
+	mu              sync.RWMutex
+	endpoints       map[string]*Endpoint
+	deliveriesByWS  map[string][]*Delivery // Partitioned per workspace so one tenant cannot evict another's DLQ
+	failureStreaks  map[string]int         // endpointID -> consecutive failure count
+	client          *http.Client
+	retryDelays     []time.Duration
+	maxHistoryPerWS int
+	jobCh           chan webhookJob
+	stopCh          chan struct{}
+	closeOnce       sync.Once
+	wg              sync.WaitGroup
+	onFailureStreak FailureStreakHook
 }
 
 func cloneEndpoint(ep *Endpoint) Endpoint {
@@ -75,13 +89,47 @@ func cloneEndpoint(ep *Endpoint) Endpoint {
 }
 
 func NewDispatcher() *Dispatcher {
-	return &Dispatcher{
-		endpoints:  make(map[string]*Endpoint),
-		deliveries: make([]*Delivery, 0, 100),
-		client:     netguard.NewSafeHTTPClient(5 * time.Second),
-		// Exponential backoff schedule for Phase 1 worker
-		retryDelays: []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second},
-		maxHistory:  250,
+	d := &Dispatcher{
+		endpoints:       make(map[string]*Endpoint),
+		deliveriesByWS:  make(map[string][]*Delivery),
+		failureStreaks:  make(map[string]int),
+		client:          netguard.NewSafeHTTPClient(5 * time.Second),
+		retryDelays:     []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second},
+		maxHistoryPerWS: 250,
+		jobCh:           make(chan webhookJob, 1024),
+		stopCh:          make(chan struct{}),
+	}
+	for i := 0; i < 16; i++ {
+		d.wg.Add(1)
+		go d.workerLoop()
+	}
+	return d
+}
+
+// SetFailureStreakHook wires proactive workspace alerting on repeated webhook delivery failures.
+func (d *Dispatcher) SetFailureStreakHook(fn FailureStreakHook) {
+	d.mu.Lock()
+	d.onFailureStreak = fn
+	d.mu.Unlock()
+}
+
+// Close gracefully drains the bounded webhook worker pool on service shutdown.
+func (d *Dispatcher) Close() {
+	d.closeOnce.Do(func() {
+		close(d.stopCh)
+	})
+	d.wg.Wait()
+}
+
+func (d *Dispatcher) workerLoop() {
+	defer d.wg.Done()
+	for {
+		select {
+		case <-d.stopCh:
+			return
+		case job := <-d.jobCh:
+			d.deliverWithRetry(&job.ep, job.del)
+		}
 	}
 }
 
@@ -169,13 +217,12 @@ func (d *Dispatcher) ListDeliveries(workspaceID string, limit int) []Delivery {
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	out := make([]Delivery, 0, limit)
-	for _, del := range d.deliveries {
-		if del.WorkspaceID == workspaceID {
-			out = append(out, *del)
-			if len(out) >= limit {
-				break
-			}
+	list := d.deliveriesByWS[workspaceID]
+	out := make([]Delivery, 0, min(limit, len(list)))
+	for _, del := range list {
+		out = append(out, *del)
+		if len(out) >= limit {
+			break
 		}
 	}
 	return out
@@ -191,16 +238,18 @@ func (d *Dispatcher) ListAllDeliveries(statusFilter, workspaceFilter string, lim
 	st := strings.ToLower(strings.TrimSpace(statusFilter))
 	ws := strings.TrimSpace(workspaceFilter)
 	out := make([]Delivery, 0, limit)
-	for _, del := range d.deliveries {
-		if ws != "" && del.WorkspaceID != ws {
+	for wsID, list := range d.deliveriesByWS {
+		if ws != "" && wsID != ws {
 			continue
 		}
-		if st != "" && st != "all" && strings.ToLower(del.Status) != st {
-			continue
-		}
-		out = append(out, *del)
-		if len(out) >= limit {
-			break
+		for _, del := range list {
+			if st != "" && st != "all" && strings.ToLower(del.Status) != st {
+				continue
+			}
+			out = append(out, *del)
+			if len(out) >= limit {
+				return out
+			}
 		}
 	}
 	return out
@@ -210,9 +259,14 @@ func (d *Dispatcher) ListAllDeliveries(statusFilter, workspaceFilter string, lim
 func (d *Dispatcher) ReplayAdmin(ctx context.Context, deliveryID string) (Delivery, error) {
 	d.mu.RLock()
 	var target *Delivery
-	for _, del := range d.deliveries {
-		if del.ID == strings.TrimSpace(deliveryID) {
-			target = del
+	for _, list := range d.deliveriesByWS {
+		for _, del := range list {
+			if del.ID == strings.TrimSpace(deliveryID) {
+				target = del
+				break
+			}
+		}
+		if target != nil {
 			break
 		}
 	}
@@ -275,7 +329,11 @@ func (d *Dispatcher) Emit(workspaceID, eventType string, data map[string]any) {
 			UpdatedAt:   now,
 		}
 		d.recordDelivery(del)
-		go d.deliverWithRetry(ep, del)
+		select {
+		case d.jobCh <- webhookJob{ep: cloneEndpoint(ep), del: del}:
+		default:
+			d.updateDelivery(del, 0, "failed", "webhook worker queue saturated")
+		}
 	}
 }
 
@@ -283,8 +341,8 @@ func (d *Dispatcher) Emit(workspaceID, eventType string, data map[string]any) {
 func (d *Dispatcher) Replay(ctx context.Context, workspaceID, deliveryID string) (Delivery, error) {
 	d.mu.RLock()
 	var target *Delivery
-	for _, del := range d.deliveries {
-		if del.ID == deliveryID && del.WorkspaceID == workspaceID {
+	for _, del := range d.deliveriesByWS[workspaceID] {
+		if del.ID == deliveryID {
 			target = del
 			break
 		}
@@ -308,18 +366,24 @@ func (d *Dispatcher) Replay(ctx context.Context, workspaceID, deliveryID string)
 func (d *Dispatcher) recordDelivery(del *Delivery) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.deliveries = append([]*Delivery{del}, d.deliveries...)
-	if len(d.deliveries) > d.maxHistory {
-		d.deliveries = d.deliveries[:d.maxHistory]
+	list := append([]*Delivery{del}, d.deliveriesByWS[del.WorkspaceID]...)
+	if len(list) > d.maxHistoryPerWS {
+		list = list[:d.maxHistoryPerWS]
 	}
+	d.deliveriesByWS[del.WorkspaceID] = list
 }
 
 func (d *Dispatcher) deliverWithRetry(ep *Endpoint, del *Delivery) {
 	maxAttempts := len(d.retryDelays) + 1
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
-			time.Sleep(d.retryDelays[attempt-1])
-			// Stop retrying if endpoint was deleted or paused in the meantime.
+			timer := time.NewTimer(d.retryDelays[attempt-1])
+			select {
+			case <-d.stopCh:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 			d.mu.RLock()
 			live, exists := d.endpoints[ep.ID]
 			active := exists && live.IsActive
@@ -332,8 +396,19 @@ func (d *Dispatcher) deliverWithRetry(ep *Endpoint, del *Delivery) {
 		ok := d.attemptOnce(ctx, ep, del)
 		cancel()
 		if ok {
+			d.mu.Lock()
+			d.failureStreaks[ep.ID] = 0
+			d.mu.Unlock()
 			return
 		}
+	}
+	d.mu.Lock()
+	d.failureStreaks[ep.ID]++
+	streak := d.failureStreaks[ep.ID]
+	hook := d.onFailureStreak
+	d.mu.Unlock()
+	if hook != nil && streak >= 3 {
+		hook(ep.WorkspaceID, streak, ep.URL)
 	}
 }
 

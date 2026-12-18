@@ -1,16 +1,24 @@
 package compliance
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/send-it/sendit-core/internal/infrastructure/config"
 )
 
 var (
@@ -211,7 +219,9 @@ func NewManager() *Manager {
 		legalHolds:         make(map[string]*LegalHold),
 		incidents:          make(map[string]*StatusIncident),
 	}
-	m.seedDefaults()
+	if config.DevSeedsEnabled() {
+		m.seedDefaults()
+	}
 	return m
 }
 
@@ -559,7 +569,44 @@ func (m *Manager) MutateQueue(queueName, action string) (MTAQueueSnapshot, error
 		return MTAQueueSnapshot{}, errors.New("action must be suspend, resume, flush, or drop")
 	}
 	q.UpdatedAt = time.Now().UTC()
-	return *q, nil
+	cp := *q
+	// Forward live queue control command to Native Linux KumoMTA HTTP admin API when configured (S4-09).
+	if adminURL := strings.TrimRight(strings.TrimSpace(os.Getenv("KUMOMTA_ADMIN_URL")), "/"); adminURL != "" {
+		go forwardKumoMTAAdminAction(adminURL, cp.RoutingDomain, cp.QueueName, strings.ToLower(strings.TrimSpace(action)))
+	}
+	return cp, nil
+}
+
+func forwardKumoMTAAdminAction(baseURL, routingDomain, queueName, action string) {
+	var path string
+	var payload map[string]any
+	switch action {
+	case "suspend":
+		path = "/api/admin/suspend/v1"
+		payload = map[string]any{"domain": routingDomain, "reason": "Suspended via Send-It Admin (" + queueName + ")", "duration": "1h"}
+	case "drop":
+		path = "/api/admin/bounce/v1"
+		payload = map[string]any{"domain": routingDomain, "reason": "Purged via Send-It Admin (" + queueName + ")"}
+	case "flush":
+		path = "/api/admin/rebind/v1"
+		payload = map[string]any{"domain": routingDomain, "reason": "Flushed via Send-It Admin (" + queueName + ")", "data": map[string]any{}}
+	default:
+		return
+	}
+	raw, _ := json.Marshal(payload)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+path, bytes.NewReader(raw))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+		_ = resp.Body.Close()
+	}
 }
 
 func (m *Manager) ListTrafficShaping() []TrafficShapingRule {

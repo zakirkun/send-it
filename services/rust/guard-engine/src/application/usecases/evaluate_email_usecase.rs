@@ -38,11 +38,12 @@ impl EvaluateEmailUseCase {
         let effective_mode = resolve_guard_mode(target.trust_tier, target.requested_mode);
         let mut symbols: Vec<GuardSymbol> = Vec::new();
 
-        // Layer 1: Identity & Velocity Guard (Sequential, <3ms)
+        // Layer 1: Identity & Velocity Guard (weighted by recipient count, <3ms)
+        let rcpt_cost = target.to.len().max(1) as u32;
         if !target.dry_run
             && self
                 .velocity_limiter
-                .is_velocity_exceeded(&target.workspace_id, target.trust_tier)
+                .is_velocity_exceeded(&target.workspace_id, target.trust_tier, rcpt_cost)
         {
             symbols.push(GuardSymbol {
                 layer: "L1_velocity".to_string(),

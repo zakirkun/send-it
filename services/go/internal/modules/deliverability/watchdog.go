@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
+
+var rfcEnhancedCodeRe = regexp.MustCompile(`\b([45]\.\d+\.\d+)\b`)
 
 // Major global IPv4 DNSBL/RBL providers monitored by Send-It RBL Watchdog.
 var IPv4RBLProviders = []string{
@@ -159,13 +162,13 @@ func (w *Watchdog) CheckRBL(ctx context.Context, target string) (RBLCheckReport,
 			defer cancel()
 			ips, err := w.lookupIPFn(qCtx, queryPrefix+"."+provider)
 			if err == nil && len(ips) > 0 {
-				// Ignore Spamhaus query-blocked dummy return codes (127.255.255.254/255)
-				code := ips[0].String()
-				if strings.HasPrefix(code, "127.255.") {
+				// RFC 5782: valid DNSBL listings return 127.0.0.0/8 (excluding 127.255.* error codes).
+				v4 := ips[0].To4()
+				if v4 == nil || v4[0] != 127 || v4[1] == 255 {
 					hits[idx] = RBLHit{Provider: provider, Listed: false}
 					return
 				}
-				hits[idx] = RBLHit{Provider: provider, Listed: true, ReturnCode: code}
+				hits[idx] = RBLHit{Provider: provider, Listed: true, ReturnCode: v4.String()}
 				return
 			}
 			hits[idx] = RBLHit{Provider: provider, Listed: false}
@@ -242,9 +245,37 @@ func (w *Watchdog) ParseDMARCRUA(workspaceID string, rawXML []byte) (DMARCReport
 	}
 
 	w.mu.Lock()
+	// Deduplicate by ReportID per workspace (S4-20).
+	if summary.ReportID != "" {
+		for _, existing := range w.dmarcReports[workspaceID] {
+			if existing.ReportID == summary.ReportID {
+				w.mu.Unlock()
+				return existing, nil
+			}
+		}
+	}
 	w.dmarcReports[workspaceID] = append([]DMARCReportSummary{summary}, w.dmarcReports[workspaceID]...)
 	w.mu.Unlock()
 	return summary, nil
+}
+
+// RecordDelivery increments live TotalDelivered counts for accurate bounce/complaint rates (S4-12).
+func (w *Watchdog) RecordDelivery(workspaceID string, count int) {
+	if count <= 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	snap, ok := w.reputation[workspaceID]
+	if !ok {
+		snap = &ReputationSnapshot{WorkspaceID: workspaceID, GoogleCompliant: true}
+		w.reputation[workspaceID] = snap
+	}
+	snap.TotalDelivered += count
+	denom := float64(max1(snap.TotalDelivered))
+	snap.BounceRatePct = float64(snap.HardBounces) * 100.0 / denom
+	snap.ComplaintRatePct = float64(snap.SpamComplaints) * 100.0 / denom
+	snap.GoogleCompliant = snap.ComplaintRatePct < 0.30
 }
 
 func (w *Watchdog) ListDMARCReports(workspaceID string) []DMARCReportSummary {
@@ -261,18 +292,22 @@ func (w *Watchdog) ListDMARCReports(workspaceID string) []DMARCReportSummary {
 func (w *Watchdog) ClassifyAndRecordFeedback(workspaceID, recipient, rfcCode, feedbackType, isp string, deliveredBaseline int) (FeedbackEvent, ReputationSnapshot, bool) {
 	evType := strings.ToLower(strings.TrimSpace(feedbackType))
 	shouldSuppress := false
+	enhanced := rfcCode
+	if m := rfcEnhancedCodeRe.FindStringSubmatch(rfcCode); len(m) >= 2 {
+		enhanced = m[1]
+	}
 
 	switch {
 	case evType == "spam_complaint" || evType == "fbl" || evType == "complaint":
 		evType = "spam_complaint"
 		shouldSuppress = true
-	case strings.HasPrefix(rfcCode, "5.1.") || strings.HasPrefix(rfcCode, "5.2.1"):
+	case strings.HasPrefix(enhanced, "5.1.") || strings.HasPrefix(enhanced, "5.2.1"):
 		evType = "hard_bounce"
 		shouldSuppress = true
-	case strings.HasPrefix(rfcCode, "5.7."):
+	case strings.HasPrefix(enhanced, "5.7."):
 		evType = "policy_bounce"
 		shouldSuppress = false // Never suppress recipient for sender's own DMARC/policy error!
-	case strings.HasPrefix(rfcCode, "4."):
+	case strings.HasPrefix(enhanced, "4.") || strings.HasPrefix(strings.TrimSpace(rfcCode), "4"):
 		evType = "soft_bounce"
 	default:
 		if evType == "" {

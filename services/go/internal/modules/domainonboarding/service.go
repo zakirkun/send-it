@@ -18,6 +18,7 @@ import (
 
 	"github.com/send-it/sendit-core/internal/infrastructure/crypto/dkim"
 	"github.com/send-it/sendit-core/internal/infrastructure/dns"
+	"github.com/send-it/sendit-core/internal/infrastructure/persistence"
 )
 
 var (
@@ -168,6 +169,8 @@ type Manager struct {
 	domains map[string]*Domain
 	txtFn   func(ctx context.Context, name string) ([]string, error)
 	cnameFn func(ctx context.Context, name string) (string, error)
+	backend persistence.StateBackend
+	saver   *persistence.DebouncedSaver
 }
 
 func NewManager() *Manager {
@@ -352,6 +355,7 @@ func (m *Manager) CreateOnboarding(workspaceID string, req CreateRequest) (Domai
 		}
 	}
 	m.domains[id] = d
+	m.markDirtyLocked()
 	return cloneDomain(d), nil
 }
 
@@ -424,6 +428,7 @@ func (m *Manager) Delete(workspaceID, domainID string) bool {
 		return false
 	}
 	delete(m.domains, domainID)
+	m.markDirtyLocked()
 	return true
 }
 
@@ -564,6 +569,7 @@ func (m *Manager) Verify(ctx context.Context, workspaceID, domainID string) (Dom
 			Timestamp: now,
 		})
 	}
+	m.markDirtyLocked()
 	return cloneDomain(d), nil
 }
 
@@ -613,6 +619,7 @@ func (m *Manager) SubmitForReview(workspaceID, domainID, useCaseNotes, actor str
 		Note:      "Submitted for Admin review: " + d.UseCaseNotes,
 		Timestamp: now,
 	})
+	m.markDirtyLocked()
 	return cloneDomain(d), nil
 }
 
@@ -687,6 +694,7 @@ func (m *Manager) AdminOverrideDNS(domainID, adminActor, note string) (Domain, e
 		Note:      note,
 		Timestamp: now,
 	})
+	m.markDirtyLocked()
 	return cloneDomain(d), nil
 }
 
@@ -725,6 +733,7 @@ func (m *Manager) AdminApprove(domainID string, req AdminApproveRequest) (Domain
 		Note:      "Approved for live sending on " + pool + " (" + d.ReviewNotes + ")",
 		Timestamp: now,
 	})
+	m.markDirtyLocked()
 	return cloneDomain(d), nil
 }
 
@@ -749,6 +758,7 @@ func (m *Manager) AdminReject(domainID, adminActor, reason string) (Domain, erro
 		Note:      d.RejectionReason,
 		Timestamp: now,
 	})
+	m.markDirtyLocked()
 	return cloneDomain(d), nil
 }
 
@@ -773,6 +783,7 @@ func (m *Manager) AdminSuspend(domainID, adminActor, reason string) (Domain, err
 		Note:      d.RejectionReason,
 		Timestamp: now,
 	})
+	m.markDirtyLocked()
 	return cloneDomain(d), nil
 }
 

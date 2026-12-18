@@ -55,6 +55,10 @@ async fn main() {
         .expect("failed to bind guard-engine address");
 
     axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+            info!("shutting down Send-It Rust guard-engine gracefully");
+        })
         .await
         .expect("guard-engine server error");
 }

@@ -1,9 +1,11 @@
 package apikey
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/send-it/sendit-core/internal/infrastructure/config"
+	"github.com/send-it/sendit-core/internal/infrastructure/persistence"
 )
 
 // Principal represents an authenticated Send-It API or SMTP key.
@@ -60,10 +63,98 @@ func clonePrincipal(p *Principal) Principal {
 
 // Store verifies and manages salted SHA-256 hashed scoped API & SMTP keys.
 type Store struct {
-	mu     sync.RWMutex
-	salt   string
-	byHash map[string]*Principal
-	byID   map[string]*Principal
+	mu      sync.RWMutex
+	salt    string
+	byHash  map[string]*Principal
+	byID    map[string]*Principal
+	backend persistence.StateBackend
+	saver   *persistence.DebouncedSaver
+}
+
+type persistedPrincipal struct {
+	Principal
+	StoredKeyHash string `json:"key_hash"`
+}
+
+// AttachBackend connects PostgreSQL or file persistence so API/SMTP keys survive restarts
+// and stay live-synchronized between ingest-api and smtp-ingress.
+func (s *Store) AttachBackend(ctx context.Context, backend persistence.StateBackend) {
+	if backend == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.saver != nil {
+		old := s.saver
+		s.saver = nil
+		s.mu.Unlock()
+		_ = old.Close(ctx)
+		s.mu.Lock()
+	}
+	s.backend = backend
+	s.saver = persistence.NewDebouncedSaver("apikeys", backend, s.ExportState, 100*time.Millisecond)
+	s.mu.Unlock()
+	_ = s.ReloadFromBackend(ctx)
+}
+
+func (s *Store) ReloadFromBackend(ctx context.Context) error {
+	s.mu.RLock()
+	backend := s.backend
+	s.mu.RUnlock()
+	if backend == nil || backend.BackendName() == "memory" {
+		return nil
+	}
+	raw, ok, err := backend.LoadNamespace(ctx, "apikeys")
+	if err != nil || !ok {
+		return err
+	}
+	return s.ImportState(raw)
+}
+
+func (s *Store) Flush(ctx context.Context) error {
+	s.mu.RLock()
+	saver := s.saver
+	s.mu.RUnlock()
+	if saver == nil {
+		return nil
+	}
+	return saver.Flush(ctx)
+}
+
+func (s *Store) ExportState() ([]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	items := make([]persistedPrincipal, 0, len(s.byID))
+	for _, p := range s.byID {
+		items = append(items, persistedPrincipal{
+			Principal:     clonePrincipal(p),
+			StoredKeyHash: p.KeyHash,
+		})
+	}
+	return json.Marshal(items)
+}
+
+func (s *Store) ImportState(data []byte) error {
+	var items []persistedPrincipal
+	if err := json.Unmarshal(data, &items); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range items {
+		p := clonePrincipal(&item.Principal)
+		p.KeyHash = item.StoredKeyHash
+		if p.ID == "" || p.KeyHash == "" {
+			continue
+		}
+		ptr := &p
+		s.byID[p.ID] = ptr
+		if p.RevokedAt == nil {
+			s.byHash[p.KeyHash] = ptr
+		} else {
+			delete(s.byHash, p.KeyHash)
+		}
+	}
+	return nil
 }
 
 func NewFromEnv() *Store {
@@ -138,9 +229,13 @@ func (s *Store) registerRawKey(id, name, rawKey, keyType, workspaceID, tier stri
 		ExpiresAt:   expiresAt,
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.byHash[h] = p
 	s.byID[id] = p
+	saver := s.saver
+	s.mu.Unlock()
+	if saver != nil {
+		saver.MarkDirty()
+	}
 	return p
 }
 
@@ -225,14 +320,19 @@ func (s *Store) ListByWorkspace(workspaceID string) []Principal {
 
 func (s *Store) RevokeKey(workspaceID, keyID string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	p, ok := s.byID[keyID]
 	if !ok || p.WorkspaceID != workspaceID || p.RevokedAt != nil {
+		s.mu.Unlock()
 		return false
 	}
 	now := time.Now().UTC()
 	p.RevokedAt = &now
 	delete(s.byHash, p.KeyHash)
+	saver := s.saver
+	s.mu.Unlock()
+	if saver != nil {
+		saver.MarkDirty()
+	}
 	return true
 }
 

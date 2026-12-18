@@ -1,6 +1,6 @@
 [Unit]
 Description=Send-It 4-Layer Anti-Fraud & Spam Guard Engine (Rust)
-After=network-online.target valkey-server.service rspamd.service
+After=network-online.target redis-server.service rspamd.service
 Wants=network-online.target
 
 [Service]

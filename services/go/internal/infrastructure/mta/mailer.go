@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -17,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/send-it/sendit-core/internal/infrastructure/config"
 	"github.com/send-it/sendit-core/internal/infrastructure/crypto/dkim"
 	"github.com/send-it/sendit-core/internal/infrastructure/netguard"
 )
@@ -30,27 +33,37 @@ const (
 )
 
 type Config struct {
-	Driver         string // kumomta | sendmail | direct_mx | noop
-	Hostname       string // EHLO hostname (must match server rDNS/PTR on Linux)
-	KumoSMTPAddr   string // Default 127.0.0.1:2526
-	SendmailBin    string // Default /usr/sbin/sendmail
-	DirectMXPort   string // Default "25" (overridable in tests)
+	Driver          string // kumomta | sendmail | direct_mx | noop
+	Hostname        string // EHLO hostname (must match server rDNS/PTR on Linux)
+	KumoSMTPAddr    string // Default 127.0.0.1:2526
+	KumoSMTPUser    string // Optional SMTP AUTH username (e.g. KumoMTA or AWS SES smart-host)
+	KumoSMTPPass    string // Optional SMTP AUTH password
+	KumoUseTLS      bool   // Enforce STARTTLS on relay when configured
+	SendmailBin     string // Default /usr/sbin/sendmail
+	DirectMXPort    string // Default "25" (overridable in tests)
 	DirectMXDialFn  func(ctx context.Context, addr string) (net.Conn, error)
 	MXLookupFn      func(ctx context.Context, domain string) ([]*net.MX, error)
 	DKIMSigner      *dkim.Signer
 	DKIMKeyResolver func(domain string) *dkim.Signer
 }
 
+type Attachment struct {
+	Filename    string
+	ContentType string
+	Data        []byte
+}
+
 type Message struct {
-	From      string
-	To        []string
-	Subject   string
-	TextBody  string
-	HTMLBody  string
-	RawMIME   []byte // Optional pre-formatted RFC 5322 message (e.g. from SMTP submission)
-	Stream    string
-	TrustTier string
-	Headers   map[string]string
+	From        string
+	To          []string
+	Subject     string
+	TextBody    string
+	HTMLBody    string
+	Attachments []Attachment
+	RawMIME     []byte // Optional pre-formatted RFC 5322 message (e.g. from SMTP submission)
+	Stream      string
+	TrustTier   string
+	Headers     map[string]string
 }
 
 type DeliveryResult struct {
@@ -70,8 +83,10 @@ func NewFromEnv() (*Mailer, error) {
 	if driver == "" {
 		if kumoAddr != "" {
 			driver = DriverKumoMTA
-		} else {
+		} else if config.IsDevMode() {
 			driver = DriverNoop
+		} else {
+			return nil, errors.New("MAIL_DRIVER must be explicitly configured outside SENDIT_ENV=development (kumomta | sendmail | direct_mx | noop)")
 		}
 	}
 
@@ -107,6 +122,9 @@ func NewFromEnv() (*Mailer, error) {
 		Driver:       driver,
 		Hostname:     hostname,
 		KumoSMTPAddr: kumoAddr,
+		KumoSMTPUser: strings.TrimSpace(os.Getenv("KUMOMTA_SMTP_USER")),
+		KumoSMTPPass: strings.TrimSpace(os.Getenv("KUMOMTA_SMTP_PASS")),
+		KumoUseTLS:   strings.EqualFold(strings.TrimSpace(os.Getenv("KUMOMTA_SMTP_TLS")), "true"),
 		SendmailBin:  sendmailBin,
 		DirectMXPort: "25",
 		DKIMSigner:   signer,
@@ -195,7 +213,7 @@ func (m *Mailer) Send(ctx context.Context, msg Message) (DeliveryResult, error) 
 		if m.cfg.KumoSMTPAddr == "" {
 			return DeliveryResult{}, errors.New("KUMOMTA_SMTP_ADDR is required for kumomta driver")
 		}
-		if err := sendViaLocalSMTP(ctx, m.cfg.KumoSMTPAddr, m.cfg.Hostname, envelopeFrom, cleanRecipients, rawMIME, false); err != nil {
+		if err := sendViaLocalSMTP(ctx, m.cfg.KumoSMTPAddr, m.cfg.Hostname, envelopeFrom, cleanRecipients, rawMIME, m.cfg.KumoUseTLS, m.cfg.KumoSMTPUser, m.cfg.KumoSMTPPass); err != nil {
 			return DeliveryResult{}, fmt.Errorf("kumomta relay (%s): %w", m.cfg.KumoSMTPAddr, err)
 		}
 		return DeliveryResult{Driver: DriverKumoMTA, RemoteHost: m.cfg.KumoSMTPAddr, DKIMSigned: dkimSigned}, nil
@@ -359,10 +377,18 @@ func (m *Mailer) dialAndSendMX(ctx context.Context, addr, serverName, envelopeFr
 	if err := client.Mail(envelopeFrom); err != nil {
 		return fmt.Errorf("MAIL FROM: %w", err)
 	}
+	// Accept partial deliveries across domain recipients rather than aborting everyone on 1 bad RCPT TO (S2-11).
+	acceptedRcpts := 0
+	var lastRcptErr error
 	for _, r := range rcpts {
 		if err := client.Rcpt(r); err != nil {
-			return fmt.Errorf("RCPT TO %s: %w", r, err)
+			lastRcptErr = fmt.Errorf("RCPT TO %s: %w", r, err)
+			continue
 		}
+		acceptedRcpts++
+	}
+	if acceptedRcpts == 0 {
+		return lastRcptErr
 	}
 	wc, err := client.Data()
 	if err != nil {
@@ -378,7 +404,7 @@ func (m *Mailer) dialAndSendMX(ctx context.Context, addr, serverName, envelopeFr
 	return client.Quit()
 }
 
-func sendViaLocalSMTP(ctx context.Context, addr, ehloHost, envelopeFrom string, rcpts []string, rawMIME []byte, tryTLS bool) error {
+func sendViaLocalSMTP(ctx context.Context, addr, ehloHost, envelopeFrom string, rcpts []string, rawMIME []byte, requireTLS bool, authUser, authPass string) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		host = "localhost"
@@ -388,7 +414,11 @@ func sendViaLocalSMTP(ctx context.Context, addr, ehloHost, envelopeFrom string, 
 	if err != nil {
 		return err
 	}
-	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	}
 
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
@@ -400,9 +430,18 @@ func sendViaLocalSMTP(ctx context.Context, addr, ehloHost, envelopeFrom string, 
 	if err := client.Hello(ehloHost); err != nil {
 		return err
 	}
-	if tryTLS {
+	if requireTLS || authUser != "" {
 		if ok, _ := client.Extension("STARTTLS"); ok {
-			_ = client.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+			if err := client.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+				return fmt.Errorf("STARTTLS %s: %w", host, err)
+			}
+		} else if requireTLS {
+			return fmt.Errorf("relay %s does not advertise required STARTTLS", host)
+		}
+	}
+	if authUser != "" && authPass != "" {
+		if err := client.Auth(smtp.PlainAuth("", authUser, authPass, host)); err != nil {
+			return fmt.Errorf("SMTP AUTH %s: %w", host, err)
 		}
 	}
 	if err := client.Mail(envelopeFrom); err != nil {
@@ -446,7 +485,7 @@ func buildRFC5322(msg Message, hostname string) []byte {
 	var b strings.Builder
 	b.WriteString("From: " + sanitizeHeader(msg.From) + "\r\n")
 	b.WriteString("To: " + sanitizeHeader(strings.Join(msg.To, ", ")) + "\r\n")
-	b.WriteString("Subject: " + sanitizeHeader(msg.Subject) + "\r\n")
+	b.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", sanitizeHeader(msg.Subject)) + "\r\n")
 	b.WriteString("Date: " + time.Now().UTC().Format(time.RFC1123Z) + "\r\n")
 	b.WriteString("Message-ID: " + messageID + "\r\n")
 	if msg.Stream != "" {
@@ -464,12 +503,50 @@ func buildRFC5322(msg Message, hostname string) []byte {
 		if lower == "dkim-signature" || lower == "from" || lower == "to" || lower == "subject" ||
 			lower == "date" || lower == "message-id" || lower == "mime-version" ||
 			lower == "content-type" || lower == "content-transfer-encoding" ||
-			strings.HasPrefix(lower, "x-sendit-") {
+			strings.HasPrefix(lower, "x-sendit-guard") {
 			continue
 		}
 		b.WriteString(cleanName + ": " + sanitizeHeader(v) + "\r\n")
 	}
 	b.WriteString("MIME-Version: 1.0\r\n")
+
+	normalizeCRLF := func(s string) string {
+		s = strings.ReplaceAll(s, "\r\n", "\n")
+		s = strings.ReplaceAll(s, "\r", "\n")
+		return strings.ReplaceAll(s, "\n", "\r\n")
+	}
+
+	if len(msg.Attachments) > 0 {
+		mixBoundary := "sendit-mix-" + hex.EncodeToString(idBytes[:6])
+		altBoundary := "sendit-alt-" + hex.EncodeToString(idBytes[6:])
+		b.WriteString(fmt.Sprintf("Content-Type: multipart/mixed; boundary=%q\r\n\r\n", mixBoundary))
+		b.WriteString("--" + mixBoundary + "\r\n")
+		b.WriteString(fmt.Sprintf("Content-Type: multipart/alternative; boundary=%q\r\n\r\n", altBoundary))
+		b.WriteString("--" + altBoundary + "\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
+		b.WriteString(normalizeCRLF(msg.TextBody) + "\r\n")
+		if strings.TrimSpace(msg.HTMLBody) != "" {
+			b.WriteString("--" + altBoundary + "\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
+			b.WriteString(normalizeCRLF(msg.HTMLBody) + "\r\n")
+		}
+		b.WriteString("--" + altBoundary + "--\r\n")
+		for _, att := range msg.Attachments {
+			ct := sanitizeHeader(att.ContentType)
+			if ct == "" {
+				ct = "application/octet-stream"
+			}
+			fname := sanitizeHeader(att.Filename)
+			if fname == "" {
+				fname = "attachment.bin"
+			}
+			b.WriteString("--" + mixBoundary + "\r\n")
+			b.WriteString(fmt.Sprintf("Content-Type: %s; name=%q\r\n", ct, fname))
+			b.WriteString("Content-Transfer-Encoding: base64\r\n")
+			b.WriteString(fmt.Sprintf("Content-Disposition: attachment; filename=%q\r\n\r\n", fname))
+			b.WriteString(wrapBase6476(base64.StdEncoding.EncodeToString(att.Data)) + "\r\n")
+		}
+		b.WriteString("--" + mixBoundary + "--\r\n")
+		return []byte(b.String())
+	}
 
 	hasHTML := strings.TrimSpace(msg.HTMLBody) != ""
 	hasText := strings.TrimSpace(msg.TextBody) != ""
@@ -480,19 +557,34 @@ func buildRFC5322(msg Message, hostname string) []byte {
 		b.WriteString("Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n\r\n")
 		b.WriteString("--" + boundary + "\r\n")
 		b.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
-		b.WriteString(msg.TextBody + "\r\n")
+		b.WriteString(normalizeCRLF(msg.TextBody) + "\r\n")
 		b.WriteString("--" + boundary + "\r\n")
 		b.WriteString("Content-Type: text/html; charset=utf-8\r\n\r\n")
-		b.WriteString(msg.HTMLBody + "\r\n")
+		b.WriteString(normalizeCRLF(msg.HTMLBody) + "\r\n")
 		b.WriteString("--" + boundary + "--\r\n")
 	case hasHTML:
 		b.WriteString("Content-Type: text/html; charset=utf-8\r\n\r\n")
-		b.WriteString(msg.HTMLBody + "\r\n")
+		b.WriteString(normalizeCRLF(msg.HTMLBody) + "\r\n")
 	default:
 		b.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
-		b.WriteString(msg.TextBody + "\r\n")
+		b.WriteString(normalizeCRLF(msg.TextBody) + "\r\n")
 	}
 	return []byte(b.String())
+}
+
+func wrapBase6476(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i += 76 {
+		end := i + 76
+		if end > len(s) {
+			end = len(s)
+		}
+		if i > 0 {
+			b.WriteString("\r\n")
+		}
+		b.WriteString(s[i:end])
+	}
+	return b.String()
 }
 
 // prepareRawMIMEForRelay preserves submitted RFC 5322 MIME (including HTML, multipart, attachments)

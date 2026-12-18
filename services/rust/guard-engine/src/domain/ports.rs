@@ -6,9 +6,9 @@ use std::pin::Pin;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Port for Layer 1 per-workspace velocity rate limiting.
+/// Port for Layer 1 per-workspace velocity rate limiting (weighted by recipient count).
 pub trait VelocityLimiter: Send + Sync {
-    fn is_velocity_exceeded(&self, workspace_id: &str, tier: TrustTier) -> bool;
+    fn is_velocity_exceeded(&self, workspace_id: &str, tier: TrustTier, cost: u32) -> bool;
 }
 
 /// Port for Layer 2 suppression persistence & recipient hygiene evaluation.
