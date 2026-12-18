@@ -1,0 +1,329 @@
+name: Send-It Cross-Platform Release CD
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag version (e.g. v1.0.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Publish as GitHub pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  resolve-meta:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      owner: ${{ steps.meta.outputs.owner }}
+    steps:
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VER="${{ inputs.version }}"
+            PRE="${{ inputs.prerelease }}"
+          else
+            VER="${GITHUB_REF_NAME}"
+            if [[ "$VER" == *-* ]]; then PRE="true"; else PRE="false"; fi
+          fi
+          OWNER_LOWER="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRE}" >> "$GITHUB_OUTPUT"
+          echo "owner=${OWNER_LOWER}" >> "$GITHUB_OUTPUT"
+
+  preflight-tests:
+    name: Release Preflight Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/go/go.mod
+          cache-dependency-path: services/go/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Go Core & Guard safety tests
+        working-directory: services/go
+        run: go test -race -count=1 ./...
+      - name: Run Rust Guard Engine tests
+        working-directory: services/rust/guard-engine
+        run: cargo test
+      - name: Run Python AI Adjudicator tests
+        working-directory: services/python/ai-adjudicator
+        run: |
+          pip install -r requirements.txt
+          python -m unittest discover -s tests -v
+
+  build-platform-bundles:
+    name: Build Release (${{ matrix.target_os }}-${{ matrix.target_arch }})
+    needs: [resolve-meta, preflight-tests]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target_os: linux
+            target_arch: amd64
+            rust_target: x86_64-unknown-linux-gnu
+            ext: ""
+            archive: tar.gz
+          - runner: ubuntu-24.04-arm
+            target_os: linux
+            target_arch: arm64
+            rust_target: aarch64-unknown-linux-gnu
+            ext: ""
+            archive: tar.gz
+          - runner: macos-14
+            target_os: darwin
+            target_arch: arm64
+            rust_target: aarch64-apple-darwin
+            ext: ""
+            archive: tar.gz
+          - runner: macos-14
+            target_os: darwin
+            target_arch: amd64
+            rust_target: x86_64-apple-darwin
+            ext: ""
+            archive: tar.gz
+          - runner: windows-latest
+            target_os: windows
+            target_arch: amd64
+            rust_target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            archive: zip
+          - runner: windows-11-arm
+            target_os: windows
+            target_arch: arm64
+            rust_target: aarch64-pc-windows-msvc
+            ext: ".exe"
+            archive: zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/go/go.mod
+          cache-dependency-path: services/go/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build Go binaries (${{ matrix.target_os }}/${{ matrix.target_arch }})
+        working-directory: services/go
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.target_os }}
+          GOARCH: ${{ matrix.target_arch }}
+        run: |
+          mkdir -p ../../stage/bin
+          go build -trimpath -ldflags="-s -w" -o "../../stage/bin/sendit-ingest-api${{ matrix.ext }}" ./cmd/ingest-api
+          go build -trimpath -ldflags="-s -w" -o "../../stage/bin/sendit-smtp-ingress${{ matrix.ext }}" ./cmd/smtp-ingress
+
+      - name: Build Rust Guard Engine (${{ matrix.rust_target }})
+        working-directory: services/rust/guard-engine
+        shell: bash
+        run: |
+          cargo build --release --target "${{ matrix.rust_target }}"
+          cp "target/${{ matrix.rust_target }}/release/guard-engine${{ matrix.ext }}" "../../../stage/bin/sendit-guard-engine${{ matrix.ext }}"
+
+      - name: Assemble bundle & archive (POSIX tar.gz)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve-meta.outputs.version }}
+        run: |
+          mkdir -p stage/services/ai-adjudicator stage/infra out
+          cp -R services/python/ai-adjudicator/. stage/services/ai-adjudicator/
+          cp -R infra/. stage/infra/
+          cp install.sh README.md stage/
+          printf '%s\n' "$VERSION" > stage/VERSION
+          chmod +x stage/bin/* stage/install.sh
+          ARCHIVE="send-it-${VERSION}-${{ matrix.target_os }}-${{ matrix.target_arch }}.tar.gz"
+          tar -czf "out/${ARCHIVE}" -C stage .
+
+      - name: Assemble bundle & archive (Windows zip)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.resolve-meta.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path stage\services\ai-adjudicator, stage\infra, out | Out-Null
+          Copy-Item -Path services\python\ai-adjudicator\* -Destination stage\services\ai-adjudicator -Recurse -Force
+          Copy-Item -Path infra\* -Destination stage\infra -Recurse -Force
+          Copy-Item -Path install.sh, README.md -Destination stage\ -Force
+          Set-Content -Path stage\VERSION -Value $env:VERSION
+          $archive = "send-it-$($env:VERSION)-${{ matrix.target_os }}-${{ matrix.target_arch }}.zip"
+          Compress-Archive -Path stage\* -DestinationPath "out\$archive" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.target_os }}-${{ matrix.target_arch }}
+          path: out/*
+          if-no-files-found: error
+
+  build-web-standalone:
+    name: Build Standalone Next.js Web Bundle
+    needs: [resolve-meta, preflight-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+      - name: Build Next.js 15 standalone output
+        working-directory: apps/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run build
+      - name: Package web standalone tar.gz & zip
+        env:
+          VERSION: ${{ needs.resolve-meta.outputs.version }}
+        run: |
+          mkdir -p web-stage out
+          cp -R apps/web/.next/standalone/. web-stage/
+          mkdir -p web-stage/.next/static
+          cp -R apps/web/.next/static/. web-stage/.next/static/
+          if [ -d apps/web/public ]; then cp -R apps/web/public web-stage/public; fi
+          tar -czf "out/send-it-${VERSION}-web-standalone.tar.gz" -C web-stage .
+          (cd web-stage && zip -qr "../out/send-it-${VERSION}-web-standalone.zip" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-web-standalone
+          path: out/*
+          if-no-files-found: error
+
+  publish-github-release:
+    name: Generate SHA256SUMS & Publish GitHub Release
+    needs: [resolve-meta, build-platform-bundles, build-web-standalone]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt & release-manifest.json
+        env:
+          VERSION: ${{ needs.resolve-meta.outputs.version }}
+        run: |
+          cp install.sh release-assets/install.sh
+          cd release-assets
+          sha256sum send-it-* install.sh > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          python3 - <<'PY'
+          import json, os
+          ver = os.environ["VERSION"]
+          files = sorted(f for f in os.listdir(".") if f.startswith("send-it-") or f in ("install.sh", "SHA256SUMS.txt"))
+          with open("release-manifest.json", "w") as fp:
+              json.dump({"version": ver, "assets": files}, fp, indent=2)
+          PY
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-meta.outputs.version }}
+          name: "Send-It ${{ needs.resolve-meta.outputs.version }}"
+          prerelease: ${{ needs.resolve-meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          body: |
+            ## Universal One-Line Cross-Platform Installer
+
+            **Linux / macOS / WSL / Git Bash:**
+            ```sh
+            curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/${{ needs.resolve-meta.outputs.version }}/install.sh | sh -s -- --version ${{ needs.resolve-meta.outputs.version }}
+            ```
+
+            **Windows (PowerShell 5.1 & 7+):**
+            ```powershell
+            $env:SENDIT_VERSION="${{ needs.resolve-meta.outputs.version }}"; irm https://raw.githubusercontent.com/${{ github.repository }}/${{ needs.resolve-meta.outputs.version }}/install.sh | iex
+            ```
+
+            **Supported Native Targets:**
+            - `linux/amd64`, `linux/arm64` (including `--linux-native` KumoMTA/Postfix/Dovecot/systemd option)
+            - `darwin/arm64` (Apple Silicon), `darwin/amd64` (Intel)
+            - `windows/amd64`, `windows/arm64`
+            - Standalone Next.js Web Console (`--with-web` / `$env:SENDIT_WITH_WEB="1"`)
+          files: |
+            release-assets/send-it-*
+            release-assets/install.sh
+            release-assets/SHA256SUMS.txt
+            release-assets/release-manifest.json
+
+  publish-containers:
+    name: Publish Multi-Arch OCI Image (${{ matrix.name }})
+    needs: [resolve-meta, preflight-tests]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ingest-api
+            context: services/go
+            dockerfile: services/go/Dockerfile
+            build_args: BIN_NAME=ingest-api
+          - name: smtp-ingress
+            context: services/go
+            dockerfile: services/go/Dockerfile
+            build_args: BIN_NAME=smtp-ingress
+          - name: guard-engine
+            context: services/rust/guard-engine
+            dockerfile: services/rust/guard-engine/Dockerfile
+            build_args: ""
+          - name: ai-adjudicator
+            context: services/python/ai-adjudicator
+            dockerfile: services/python/ai-adjudicator/Dockerfile
+            build_args: ""
+          - name: web
+            context: apps/web
+            dockerfile: apps/web/Dockerfile
+            build_args: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push linux/amd64 + linux/arm64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: ${{ matrix.build_args }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ needs.resolve-meta.outputs.owner }}/send-it-${{ matrix.name }}:${{ needs.resolve-meta.outputs.version }}
+            ${{ env.REGISTRY }}/${{ needs.resolve-meta.outputs.owner }}/send-it-${{ matrix.name }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,4 +1,4 @@
-name: Send-It Polyglot CI
+name: Send-It Cross-Platform CI
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   go-core:
-    name: Go Core & Static Linux Build
+    name: Go Core Tests & Race Detector
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -28,14 +28,95 @@ jobs:
           cache-dependency-path: services/go/go.sum
       - name: Run unit & race tests
         run: go test -race -count=1 ./...
-      - name: Build static Linux amd64 binaries
+
+  cross-platform-go-matrix:
+    name: Cross-Compile Go (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            ext: ""
+          - goos: linux
+            goarch: arm64
+            ext: ""
+          - goos: darwin
+            goarch: amd64
+            ext: ""
+          - goos: darwin
+            goarch: arm64
+            ext: ""
+          - goos: windows
+            goarch: amd64
+            ext: ".exe"
+          - goos: windows
+            goarch: arm64
+            ext: ".exe"
+    defaults:
+      run:
+        working-directory: services/go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/go/go.mod
+          cache-dependency-path: services/go/go.sum
+      - name: Build ingest-api & smtp-ingress for ${{ matrix.goos }}/${{ matrix.goarch }}
         env:
           CGO_ENABLED: "0"
-          GOOS: linux
-          GOARCH: amd64
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
         run: |
-          go build -trimpath -ldflags="-s -w" -o ../../dist/sendit-ingest-api ./cmd/ingest-api
-          go build -trimpath -ldflags="-s -w" -o ../../dist/sendit-smtp-ingress ./cmd/smtp-ingress
+          mkdir -p ../../dist/${GOOS}-${GOARCH}
+          go build -trimpath -ldflags="-s -w" -o ../../dist/${GOOS}-${GOARCH}/sendit-ingest-api${{ matrix.ext }} ./cmd/ingest-api
+          go build -trimpath -ldflags="-s -w" -o ../../dist/${GOOS}-${GOARCH}/sendit-smtp-ingress${{ matrix.ext }} ./cmd/smtp-ingress
+
+  installer-verify:
+    name: Verify Universal Installer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify POSIX sh syntax & dry-run (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: sh
+        run: |
+          sh -n install.sh
+          sh install.sh --check --version v1.0.0 --with-web
+      - name: Verify PowerShell 7 AST & iex dry-run (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path install.sh), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+          $env:SENDIT_CHECK = "1"
+          $env:SENDIT_VERSION = "v1.0.0"
+          $env:SENDIT_WITH_WEB = "1"
+          Invoke-Expression (Get-Content -Raw install.sh)
+      - name: Verify Windows PowerShell 5.1 iex dry-run (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:SENDIT_CHECK = "1"
+          $env:SENDIT_VERSION = "v1.0.0"
+          $env:SENDIT_WITH_WEB = "1"
+          Invoke-Expression (Get-Content -Raw install.sh)
+      - name: Verify POSIX sh dry-run via Git Bash (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          sh -n install.sh
+          sh install.sh --check --version v1.0.0 --with-web
 
   go-sdk:
     name: Go SDK Tests
@@ -94,7 +175,7 @@ jobs:
       - run: npm test
 
   web-console:
-    name: Next.js 15 Web Console (typecheck & build)
+    name: Next.js 15 Web App (typecheck & standalone build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -112,3 +193,5 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: pnpm run build
+      - name: Assert standalone server entrypoint exists
+        run: test -f .next/standalone/server.js

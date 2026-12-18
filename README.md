@@ -37,6 +37,10 @@
 
 ```text
 send-it/
+├── install.sh                      # Single universal polyglot installer (POSIX sh + Windows PowerShell 5.1/7+)
+├── .github/workflows/
+│   ├── ci.yml                      # Cross-platform CI (6-target Go matrix, installer verify on Linux/macOS/Windows, Rust, Python, SDKs, Web)
+│   └── release.yml                 # Cross-platform Release CD (native bundles for 6 targets, standalone Web, SHA256SUMS, multi-arch GHCR)
 ├── docs/                           # PRD, Business, Stack, Architecture, ERD, Flow, Roadmap, OpenAPI
 ├── infra/
 │   ├── linux/                      # Native Ubuntu 24.04 / Debian 12 installer, systemd units, Postfix, sysctl
@@ -63,6 +67,71 @@ send-it/
     ├── dev.ps1                     # Local Windows launcher
     └── build-linux.ps1             # Cross-compile static Linux amd64 Go binaries
 ```
+
+## Universal Cross-Platform Installer (1 Script for Linux · macOS · Windows)
+
+Send-It ships **one single polyglot installer script ([`install.sh`](./install.sh))** that executes natively in **POSIX `sh`/`bash`/`zsh`** (Linux, macOS, WSL, Git Bash) **and** **Windows PowerShell 5.1 / 7+**. It automatically detects OS & CPU architecture, downloads the matching release archive, verifies SHA-256 checksums against `SHA256SUMS.txt` (falling back to `--from-source` if no release tag is published yet), generates unique cryptographic `.env` secrets, and installs a unified `sendit` CLI launcher.
+
+### Linux / macOS / WSL / Git Bash
+
+```sh
+# Install Send-It Core (Go API + SMTP Relay + Rust Guard Engine + Python AI Adjudicator)
+curl -fsSL https://raw.githubusercontent.com/zakirkun/send-it/main/install.sh | sh
+
+# Include the standalone Next.js Web Console (--with-web)
+curl -fsSL https://raw.githubusercontent.com/zakirkun/send-it/main/install.sh | sh -s -- --with-web
+
+# Build directly from source or run a dry-run check
+curl -fsSL https://raw.githubusercontent.com/zakirkun/send-it/main/install.sh | sh -s -- --from-source
+curl -fsSL https://raw.githubusercontent.com/zakirkun/send-it/main/install.sh | sh -s -- --check
+
+# Full Native Linux Production Server (KumoMTA / Postfix / direct_mx + Dovecot + Rspamd + systemd)
+curl -fsSL https://raw.githubusercontent.com/zakirkun/send-it/main/install.sh | sudo sh -s -- \
+  --linux-native --driver=kumomta --hostname=mta01.yourdomain.com --domain=yourdomain.com --email=postmaster@yourdomain.com
+```
+
+### Windows (PowerShell 5.1 & PowerShell 7+)
+
+```powershell
+# Install Send-It Core into %LOCALAPPDATA%\Send-It
+irm https://raw.githubusercontent.com/zakirkun/send-it/main/install.sh | iex
+
+# Include the standalone Next.js Web Console
+$env:SENDIT_WITH_WEB="1"; irm https://raw.githubusercontent.com/zakirkun/send-it/main/install.sh | iex
+
+# Pin a version, build from source, dry-run check, or uninstall
+$env:SENDIT_VERSION="v1.0.0"; irm https://raw.githubusercontent.com/zakirkun/send-it/main/install.sh | iex
+$env:SENDIT_FROM_SOURCE="1"; irm https://raw.githubusercontent.com/zakirkun/send-it/main/install.sh | iex
+$env:SENDIT_CHECK="1"; irm https://raw.githubusercontent.com/zakirkun/send-it/main/install.sh | iex
+$env:SENDIT_UNINSTALL="1"; irm https://raw.githubusercontent.com/zakirkun/send-it/main/install.sh | iex
+```
+
+### Manage Services with the `sendit` CLI
+
+```sh
+sendit start     # Start Guard Engine, AI Adjudicator, REST API (:8080), SMTP (:2525), and Web UI (:3000)
+sendit status    # Inspect running service PIDs
+sendit stop      # Gracefully stop all Send-It services
+sendit version   # Print installed release version
+```
+
+---
+
+## Cross-Platform CI/CD & Release Pipeline
+
+| Workflow | Trigger | What It Builds & Verifies |
+| :--- | :--- | :--- |
+| **[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)** | Push / PR to `main` | Go race tests, **6-target Go cross-compile matrix** (`linux`/`darwin`/`windows` × `amd64`/`arm64`), **polyglot `install.sh` verification on Ubuntu, macOS 14, and Windows (PowerShell 5.1, pwsh 7, Git Bash)**, Rust Guard `test` + `clippy`, Python AI Adjudicator tests, Go & TS SDKs, and Next.js standalone build. |
+| **[`.github/workflows/release.yml`](./.github/workflows/release.yml)** | Git tag `v*.*.*` or manual `workflow_dispatch` | Native Go + Rust + Python + Infra release bundles for **`linux-amd64`**, **`linux-arm64`**, **`darwin-arm64`**, **`darwin-amd64`**, **`windows-amd64`**, and **`windows-arm64`**; standalone Next.js web bundles (`.tar.gz` & `.zip`); `SHA256SUMS.txt` + `release-manifest.json` + GitHub Release; and **multi-arch (`linux/amd64,linux/arm64`) GHCR container images** (`ingest-api`, `smtp-ingress`, `guard-engine`, `ai-adjudicator`, `web`). |
+
+To publish a cross-platform release:
+
+```sh
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+---
 
 ## Native Linux Deployment (Ubuntu 24.04 / Debian 12 — No Docker)
 
