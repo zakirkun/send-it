@@ -693,6 +693,11 @@ paths:
       security: []
       responses: { "200": { description: Session token and user profile } }
 
+  /v1/user/auth/me:
+    get:
+      summary: Hydrate active customer portal session profile and onboarding checklist
+      responses: { "200": { description: Authenticated customer profile, session metadata, and onboarding progress } }
+
   /v1/user/auth/mfa/enable:
     post: { summary: Enable RFC 6238 TOTP MFA for authenticated customer account, responses: { "200": { description: TOTP secret and otpauth URI } } }
 

@@ -213,6 +213,7 @@ export interface HealthCoachReport {
     fix_step_en: string;
     fix_step_id: string;
     target_tab: string;
+    target_route?: string;
   }>;
   evaluated_at: string;
 }

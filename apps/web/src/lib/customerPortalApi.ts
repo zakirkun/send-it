@@ -62,6 +62,9 @@ export const userLogin = (payload: { email: string; password: string; totp_code?
     { method: "POST", body: JSON.stringify(payload) }
   );
 
+export const fetchCustomerMe = (token: string) =>
+  dxReq<{ user: CustomerUserProfile; onboarding: OnboardingChecklist }>("/v1/user/auth/me", token);
+
 export const userLogout = (token: string) =>
   dxReq<{ logged_out: boolean }>("/v1/user/auth/logout", token, { method: "POST" });
 

@@ -31,6 +31,21 @@ func TestCustomerPortalAuthTeamRBACSandboxTemplateStudioStreamsScheduleAndResend
 	}
 	_ = json.Unmarshal(recLogin.Body.Bytes(), &ownerLogin)
 
+	// Session hydration endpoint GET /v1/user/auth/me works for valid customer sessions and rejects missing auth
+	reqMeAnon := httptest.NewRequest(http.MethodGet, "/v1/user/auth/me", nil)
+	recMeAnon := httptest.NewRecorder()
+	h.ServeHTTP(recMeAnon, reqMeAnon)
+	if recMeAnon.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /v1/user/auth/me, got %d", recMeAnon.Code)
+	}
+	reqMe := httptest.NewRequest(http.MethodGet, "/v1/user/auth/me", nil)
+	reqMe.Header.Set("Authorization", "Bearer "+ownerLogin.Token)
+	recMe := httptest.NewRecorder()
+	h.ServeHTTP(recMe, reqMe)
+	if recMe.Code != http.StatusOK || !strings.Contains(recMe.Body.String(), `"email":"dev@acme.co.id"`) {
+		t.Fatalf("expected 200 hydrated customer profile, got %d %s", recMe.Code, recMe.Body.String())
+	}
+
 	reqROLogin := httptest.NewRequest(http.MethodPost, "/v1/user/auth/login",
 		bytes.NewBufferString(`{"email":"viewer@acme.co.id","password":"SendItUser#2026"}`))
 	recROLogin := httptest.NewRecorder()

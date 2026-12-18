@@ -661,6 +661,16 @@ func (m *Manager) ValidateSession(authHeader string) (CustomerSession, bool) {
 	return cloneSession(s), true
 }
 
+func (m *Manager) GetUserByID(userID string) (CustomerUser, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	u, ok := m.users[userID]
+	if !ok {
+		return CustomerUser{}, false
+	}
+	return *u, true
+}
+
 func (m *Manager) RevokeSession(sessionID string) {
 	m.mu.Lock()
 	if s, ok := m.sessions[sessionID]; ok {

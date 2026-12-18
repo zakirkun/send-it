@@ -13,6 +13,7 @@ func (s *Server) registerCustomerPortalRoutes(mux *http.ServeMux) {
 	// 1. Customer Account Auth, TOTP MFA, Guided Onboarding & Workspace Team RBAC
 	mux.HandleFunc("POST /v1/user/auth/register", s.handleUserRegister)
 	mux.HandleFunc("POST /v1/user/auth/login", s.handleUserLogin)
+	mux.HandleFunc("GET /v1/user/auth/me", s.handleUserMe)
 	mux.HandleFunc("POST /v1/user/auth/logout", s.handleUserLogout)
 	mux.HandleFunc("POST /v1/user/auth/mfa/enable", s.handleUserEnableMFA)
 	mux.HandleFunc("POST /v1/user/auth/mfa/confirm", s.handleUserConfirmMFA)
@@ -78,6 +79,24 @@ func (s *Server) handleUserLogin(w http.ResponseWriter, r *http.Request) {
 	s.enterprise.AppendAudit(u.WorkspaceID, u.Email, "user.login", sess.ID, "Role="+u.Role)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":      tok,
+		"user":       u,
+		"session":    sess,
+		"onboarding": s.computeOnboardingChecklist(u.WorkspaceID),
+	})
+}
+
+func (s *Server) handleUserMe(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.customerPortal.ValidateSession(r.Header.Get("Authorization"))
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Valid customer session token required.")
+		return
+	}
+	u, exists := s.customerPortal.GetUserByID(sess.UserID)
+	if !exists {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Customer account not found.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
 		"user":       u,
 		"session":    sess,
 		"onboarding": s.computeOnboardingChecklist(u.WorkspaceID),

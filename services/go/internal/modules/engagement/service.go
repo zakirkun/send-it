@@ -146,6 +146,7 @@ type CoachActionItem struct {
 	FixStepEN   string `json:"fix_step_en"`
 	FixStepID   string `json:"fix_step_id"`
 	TargetTab   string `json:"target_tab"`
+	TargetRoute string `json:"target_route,omitempty"`
 }
 
 type HealthCoachReport struct {
@@ -952,7 +953,7 @@ func ComputeHealthReport(in HealthCoachInput) HealthCoachReport {
 		authPts = 10
 		score -= 25
 		actions = append(actions, CoachActionItem{
-			Severity: "critical", ImpactPts: 25, TargetTab: "domains",
+			Severity: "critical", ImpactPts: 25, TargetTab: "domains", TargetRoute: "/domains",
 			TitleEN: "No custom sending domain onboarded", TitleID: "Belum ada domain pengirim khusus",
 			FixStepEN: "Add your sending domain and publish 2048-bit DKIM + SPF TXT records.",
 			FixStepID: "Tambahkan domain pengirim dan pasang DNS TXT DKIM 2048-bit + SPF.",
@@ -961,16 +962,16 @@ func ComputeHealthReport(in HealthCoachInput) HealthCoachReport {
 		authPts = 18
 		score -= 17
 		actions = append(actions, CoachActionItem{
-			Severity: "warning", ImpactPts: 17, TargetTab: "domains",
+			Severity: "warning", ImpactPts: 17, TargetTab: "domains", TargetRoute: "/domains",
 			TitleEN: "Sending domain pending DNS verification", TitleID: "Domain pengirim belum terverifikasi DNS",
 			FixStepEN: "Complete SPF, DKIM, and DMARC checks in Domains & DKIM.",
-			FixStepID: "Selesaikan verifikasi SPF, DKIM, dan DMARC di tab Domains & DKIM.",
+			FixStepID: "Selesaikan verifikasi SPF, DKIM, dan DMARC di halaman Domains & DKIM.",
 		})
 	} else if !in.EnforcedDMARC {
 		authPts = 27
 		score -= 8
 		actions = append(actions, CoachActionItem{
-			Severity: "tip", ImpactPts: 8, TargetTab: "domains",
+			Severity: "tip", ImpactPts: 8, TargetTab: "domains", TargetRoute: "/domains",
 			TitleEN: "Upgrade DMARC policy from p=none to p=quarantine/reject", TitleID: "Tingkatkan kebijakan DMARC ke p=quarantine/reject",
 			FixStepEN: "Publish p=quarantine after verifying DKIM/SPF alignment to unlock BIMI & stronger inbox trust.",
 			FixStepID: "Pasang p=quarantine setelah alignment DKIM/SPF lulus untuk reputasi inbox lebih tinggi.",
@@ -982,7 +983,7 @@ func ComputeHealthReport(in HealthCoachInput) HealthCoachReport {
 		repPts -= 25
 		score -= 25
 		actions = append(actions, CoachActionItem{
-			Severity: "critical", ImpactPts: 25, TargetTab: "engagement_prefs",
+			Severity: "critical", ImpactPts: 25, TargetTab: "engagement_prefs", TargetRoute: "/contacts",
 			TitleEN: fmt.Sprintf("Spam complaint rate (%.2f%%) breaches Google/Yahoo 0.30%% limit!", in.ComplaintRatePct),
 			TitleID: fmt.Sprintf("Tingkat komplain spam (%.2f%%) melampaui batas 0.30%% Google/Yahoo!", in.ComplaintRatePct),
 			FixStepEN: "Pause cold broadcasts immediately, enable Preference Center topic opt-downs, and run Auto-Sunset.",
@@ -992,7 +993,7 @@ func ComputeHealthReport(in HealthCoachInput) HealthCoachReport {
 		repPts -= 10
 		score -= 10
 		actions = append(actions, CoachActionItem{
-			Severity: "warning", ImpactPts: 10, TargetTab: "engagement_prefs",
+			Severity: "warning", ImpactPts: 10, TargetTab: "engagement_prefs", TargetRoute: "/contacts",
 			TitleEN: fmt.Sprintf("Complaint rate (%.2f%%) approaching 0.30%% cliff", in.ComplaintRatePct),
 			TitleID: fmt.Sprintf("Komplain spam (%.2f%%) mendekati batas 0.30%%", in.ComplaintRatePct),
 			FixStepEN: "Link the Hosted Preference Center so subscribers can choose weekly digests instead of marking spam.",
@@ -1003,7 +1004,7 @@ func ComputeHealthReport(in HealthCoachInput) HealthCoachReport {
 		repPts -= 10
 		score -= 10
 		actions = append(actions, CoachActionItem{
-			Severity: "warning", ImpactPts: 10, TargetTab: "verifier_billing",
+			Severity: "warning", ImpactPts: 10, TargetTab: "verifier_billing", TargetRoute: "/billing",
 			TitleEN: fmt.Sprintf("Hard bounce rate elevated (%.2f%% > 3.0%%)", in.BounceRatePct),
 			TitleID: fmt.Sprintf("Hard bounce tinggi (%.2f%% > 3.0%%)", in.BounceRatePct),
 			FixStepEN: "Pre-scan contact lists via Send-It Deep Verifier before launching your next broadcast.",
@@ -1016,7 +1017,7 @@ func ComputeHealthReport(in HealthCoachInput) HealthCoachReport {
 		hygienePts = 12
 		score -= 8
 		actions = append(actions, CoachActionItem{
-			Severity: "tip", ImpactPts: 8, TargetTab: "engagement_prefs",
+			Severity: "tip", ImpactPts: 8, TargetTab: "engagement_prefs", TargetRoute: "/contacts",
 			TitleEN: fmt.Sprintf("%d unengaged Cold contacts detected", in.ColdContactsCount),
 			TitleID: fmt.Sprintf("Terdeteksi %d kontak dingin (Cold) tidak aktif", in.ColdContactsCount),
 			FixStepEN: "Run 1-click Auto-Sunset Sweep to suppress dormant contacts and boost open rate.",
@@ -1029,7 +1030,7 @@ func ComputeHealthReport(in HealthCoachInput) HealthCoachReport {
 		alertPts = 4
 		score -= 6
 		actions = append(actions, CoachActionItem{
-			Severity: "tip", ImpactPts: 6, TargetTab: "coach_alerts",
+			Severity: "tip", ImpactPts: 6, TargetTab: "coach_alerts", TargetRoute: "/coach",
 			TitleEN: "No proactive Slack/Webhook alert rules configured", TitleID: "Belum ada aturan peringatan proaktif Slack/Webhook",
 			FixStepEN: "Add a 0.15% complaint warning alert so engineering reacts before ISP blocks occur.",
 			FixStepID: "Tambahkan peringatan komplain 0.15% agar tim cepat tanggap sebelum terblokir ISP.",

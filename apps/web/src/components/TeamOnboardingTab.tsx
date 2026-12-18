@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { IS_DEV_AUTH_ENABLED } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -128,17 +129,33 @@ export function TeamOnboardingTab({
             <div className="h-full bg-emerald-400 transition-all" style={{ width: `${onboarding.progress_pct}%` }} />
           </div>
           <div className="grid gap-2 text-xs sm:grid-cols-2">
-            {onboarding.steps.map((st) => (
-              <div
-                key={st.key}
-                className={`flex items-center gap-2 rounded-lg border px-3 py-2 font-mono ${
-                  st.done ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200" : "border-zinc-800 bg-zinc-950 text-zinc-400"
-                }`}
-              >
-                <span>{st.done ? "✓" : "○"}</span>
-                <span>{st.label}</span>
-              </div>
-            ))}
+            {onboarding.steps.map((st) => {
+              const stepHref =
+                st.key === "sandbox_email_sent"
+                  ? "/sandbox-inbox"
+                  : st.key === "domain_onboarded"
+                    ? "/domains"
+                    : st.key === "live_email_sent"
+                      ? "/"
+                      : "/team";
+              return (
+                <Link
+                  key={st.key}
+                  href={stepHref}
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 font-mono transition ${
+                    st.done
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/15"
+                      : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-emerald-500/40 hover:text-zinc-200"
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <span>{st.done ? "✓" : "○"}</span>
+                    <span>{st.label}</span>
+                  </span>
+                  <span className="text-[10px] text-zinc-500">→</span>
+                </Link>
+              );
+            })}
           </div>
         </section>
       )}

@@ -392,7 +392,13 @@ export default function PublicPricingPage() {
                 </div>
 
                 <Link
-                  href="/"
+                  href={
+                    tier.code === "free"
+                      ? "/"
+                      : tier.code === "enterprise"
+                        ? "/enterprise"
+                        : "/billing"
+                  }
                   className={`mt-6 block w-full rounded-lg px-3 py-2 text-center text-xs font-semibold transition ${
                     tier.highlighted
                       ? "bg-emerald-500 text-zinc-950 hover:bg-emerald-400"

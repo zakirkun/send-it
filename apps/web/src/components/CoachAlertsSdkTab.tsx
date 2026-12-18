@@ -1,6 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { resolveConsoleRoute } from "@/components/console/consoleRoutes";
 import { API_BASE } from "@/lib/api";
 import {
   createWorkspaceAlert,
@@ -22,7 +24,7 @@ export function CoachAlertsSdkTab({
   onJumpTab,
 }: {
   apiKey: string;
-  onJumpTab: (tab: string) => void;
+  onJumpTab?: (tab: string) => void;
 }) {
   const { lang, t } = useI18n();
   const [coach, setCoach] = useState<HealthCoachReport | null>(null);
@@ -230,13 +232,13 @@ const transporter = nodemailer.createTransport({
                     {lang === "id" ? a.fix_step_id || a.fix_step_en : a.fix_step_en}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onJumpTab(a.target_tab)}
+                <Link
+                  href={resolveConsoleRoute(a.target_route || a.target_tab)}
+                  onClick={() => onJumpTab?.(a.target_route || a.target_tab)}
                   className="shrink-0 rounded-lg border border-emerald-500/40 px-3 py-1.5 font-mono text-[11px] text-emerald-300 hover:bg-emerald-500/10"
                 >
                   {t("Fix Now →", "Perbaiki Sekarang →")}
-                </button>
+                </Link>
               </div>
             ))}
             {coach.actions.length === 0 && (
