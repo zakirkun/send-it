@@ -266,4 +266,7 @@ func (s *Server) Close(ctx context.Context) {
 	if s.billing != nil {
 		_ = s.billing.Flush(ctx)
 	}
+	if s.mailboxes != nil {
+		_ = s.mailboxes.Flush(ctx)
+	}
 }

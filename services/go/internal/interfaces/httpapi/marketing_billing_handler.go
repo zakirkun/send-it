@@ -270,7 +270,7 @@ func (s *Server) handlePreflightCampaign(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	verdict, err := s.guard.Evaluate(r.Context(), guard.EvaluateRequest{
+	verdict, err := s.evaluateOutboundGuard(r.Context(), guard.EvaluateRequest{
 		WorkspaceID: principal.WorkspaceID,
 		TrustTier:   principal.TrustTier,
 		StreamType:  "broadcast",
@@ -327,7 +327,7 @@ func (s *Server) handleSendCampaign(w http.ResponseWriter, r *http.Request) {
 	contacts := s.audiences.ListContacts(principal.WorkspaceID, cmp.AudienceID)
 
 	if cmp.Status == "draft" {
-		preVerdict, err := s.guard.Evaluate(r.Context(), guard.EvaluateRequest{
+		preVerdict, err := s.evaluateOutboundGuard(r.Context(), guard.EvaluateRequest{
 			WorkspaceID: principal.WorkspaceID,
 			TrustTier:   principal.TrustTier,
 			StreamType:  "broadcast",

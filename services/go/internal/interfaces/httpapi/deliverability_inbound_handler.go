@@ -449,7 +449,7 @@ func (s *Server) handleInboundParse(w http.ResponseWriter, r *http.Request) {
 			SizeBytes:   a.SizeBytes,
 		})
 	}
-	if verdict, gErr := s.guard.Evaluate(r.Context(), guard.EvaluateRequest{
+	verdict, _ := s.evaluateInboundGuard(r.Context(), guard.EvaluateRequest{
 		WorkspaceID: principal.WorkspaceID,
 		TrustTier:   principal.TrustTier,
 		StreamType:  "transactional",
@@ -460,10 +460,13 @@ func (s *Server) handleInboundParse(w http.ResponseWriter, r *http.Request) {
 		Text:        parsed.TextBody,
 		Attachments: attMeta,
 		DryRun:      true,
-	}); gErr == nil {
-		parsed.GuardVerdict = verdict.Verdict
-		parsed.SpamScore = verdict.SpamScore
-		parsed.AIPhishScore = verdict.AIPhishScore
+	})
+	parsed.GuardVerdict = verdict.Verdict
+	parsed.SpamScore = verdict.SpamScore
+	parsed.AIPhishScore = verdict.AIPhishScore
+	hardLocked := guard.IsHardFloorBlock(verdict)
+	if hardLocked {
+		parsed.HTMLBody = guard.SanitizeDangerousHTML(parsed.HTMLBody)
 	}
 
 	s.inbound.Save(parsed)
@@ -475,20 +478,26 @@ func (s *Server) handleInboundParse(w http.ResponseWriter, r *http.Request) {
 			Filename: a.Filename, ContentType: a.ContentType, SizeBytes: a.SizeBytes,
 		})
 	}
+	var syms []string
+	for _, sym := range verdict.TriggeredSymbols {
+		syms = append(syms, sym.Name)
+	}
 	_, _ = s.mailboxes.DeliverInbound(mailbox.DeliverInboundInput{
-		WorkspaceID:  principal.WorkspaceID,
-		From:         parsed.From,
-		To:           parsed.To,
-		Subject:      parsed.Subject,
-		MessageIDHdr: parsed.MessageIDHdr,
-		InReplyTo:    parsed.InReplyTo,
-		TextBody:     parsed.TextBody,
-		HTMLBody:     parsed.HTMLBody,
-		Attachments:  mbAtts,
-		GuardVerdict: parsed.GuardVerdict,
-		SpamScore:    parsed.SpamScore,
-		AIPhishScore: parsed.AIPhishScore,
-		RawMIME:      req.RawMIME,
+		WorkspaceID:     principal.WorkspaceID,
+		From:            parsed.From,
+		To:              parsed.To,
+		Subject:         parsed.Subject,
+		MessageIDHdr:    parsed.MessageIDHdr,
+		InReplyTo:       parsed.InReplyTo,
+		TextBody:        parsed.TextBody,
+		HTMLBody:        parsed.HTMLBody,
+		Attachments:     mbAtts,
+		GuardVerdict:    parsed.GuardVerdict,
+		HardFloorLocked: hardLocked,
+		GuardSymbols:    syms,
+		SpamScore:       parsed.SpamScore,
+		AIPhishScore:    parsed.AIPhishScore,
+		RawMIME:         req.RawMIME,
 	})
 
 	s.webhooks.Emit(principal.WorkspaceID, "inbound.received", map[string]any{

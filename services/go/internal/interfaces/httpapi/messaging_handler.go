@@ -68,7 +68,7 @@ func (s *Server) handleSendEmail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tp := s.messages.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
-	if tp.AutoFrozen {
+	if tp.AutoFrozen || tp.AdminFrozen {
 		writeError(w, http.StatusUnprocessableEntity, "workspace_frozen", tp.FreezeReason)
 		return
 	}
@@ -112,7 +112,7 @@ func (s *Server) handleBatchSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tp := s.messages.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
-	if tp.AutoFrozen {
+	if tp.AutoFrozen || tp.AdminFrozen {
 		writeError(w, http.StatusUnprocessableEntity, "workspace_frozen", tp.FreezeReason)
 		return
 	}
@@ -181,6 +181,16 @@ func (s *Server) handleBatchSend(w http.ResponseWriter, r *http.Request) {
 func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Principal, req dto.SendEmailRequest, idemKey string) (map[string]any, int, error) {
 	if req.Stream == "" {
 		req.Stream = "tx-default"
+	}
+
+	// Enforce Workspace Freeze (both AutoFrozen circuit-breaker and AdminFrozen abuse freeze) on EVERY send path.
+	if tp := s.messages.GetTrustProfile(principal.WorkspaceID, principal.TrustTier); tp.AutoFrozen || tp.AdminFrozen {
+		return map[string]any{
+			"error": map[string]any{
+				"code":    "workspace_frozen",
+				"message": tp.FreezeReason,
+			},
+		}, http.StatusUnprocessableEntity, nil
 	}
 
 	// Apply isolated Message Stream policies (e.g., ZeroBodyRetention on tx-otp)
@@ -262,7 +272,7 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 
 	// Virtual Email Testing Sandbox / Catch-All Inbox (safe dev capture, zero real egress)
 	if req.Options.Sandbox || strings.HasPrefix(strings.ToLower(req.Stream), "sandbox") {
-		verdict, _ := s.guard.Evaluate(ctx, guard.EvaluateRequest{
+		sbxReq := guard.EvaluateRequest{
 			WorkspaceID: principal.WorkspaceID,
 			TrustTier:   principal.TrustTier,
 			StreamType:  streamType,
@@ -275,7 +285,9 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 			Headers:     req.Headers,
 			Attachments: req.Attachments,
 			DryRun:      true,
-		})
+		}
+		verdict, _ := s.evaluateOutboundGuard(ctx, sbxReq)
+		verdict = guard.EnforceSafetyFloor(sbxReq, verdict)
 		captured := s.customerPortal.CaptureSandbox(customerportal.SandboxMessage{
 			WorkspaceID:  principal.WorkspaceID,
 			Stream:       req.Stream,
@@ -403,7 +415,7 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 		}, http.StatusServiceUnavailable, nil
 	}
 
-	verdict, err := s.guard.Evaluate(ctx, guard.EvaluateRequest{
+	verdict, err := s.evaluateOutboundGuard(ctx, guard.EvaluateRequest{
 		WorkspaceID: principal.WorkspaceID,
 		TrustTier:   principal.TrustTier,
 		StreamType:  streamType,
@@ -420,41 +432,6 @@ func (s *Server) processSingleEmail(ctx context.Context, principal apikey.Princi
 	if err != nil {
 		s.logger.Error("guard evaluation error", "error", err)
 		return nil, http.StatusServiceUnavailable, err
-	}
-
-	// Guard Policy Studio: live shadow (dry-run) logging, custom thresholds & enforced custom rules (S4-05)
-	thresholds := s.governance.GetThresholds()
-	if verdict.Verdict == "pass" {
-		if thresholds.BlockSpamScore > 0 && verdict.SpamScore >= thresholds.BlockSpamScore {
-			verdict.Verdict = "block"
-			verdict.Grade = "F"
-			verdict.TriggerLayer = "L3_policy_threshold"
-		} else if thresholds.BlockAIPhish > 0 && verdict.AIPhishScore >= thresholds.BlockAIPhish {
-			verdict.Verdict = "block"
-			verdict.Grade = "F"
-			verdict.TriggerLayer = "L4_policy_threshold"
-		} else if thresholds.QuarantineSpamScore > 0 && verdict.SpamScore >= thresholds.QuarantineSpamScore {
-			verdict.Verdict = "quarantine"
-			verdict.Grade = "D"
-			verdict.TriggerLayer = "L3_policy_threshold"
-		} else if thresholds.QuarantineAIPhish > 0 && verdict.AIPhishScore >= thresholds.QuarantineAIPhish {
-			verdict.Verdict = "quarantine"
-			verdict.Grade = "D"
-			verdict.TriggerLayer = "L4_policy_threshold"
-		}
-	}
-	ruleEval := s.governance.EvaluateCustomRules(principal.WorkspaceID, req.From, req.Subject, req.Text, req.HTML)
-	if ruleEval.MatchedEnforce {
-		verdict.SpamScore += ruleEval.ScoreBoost
-		if ruleEval.Action == "block" {
-			verdict.Verdict = "block"
-			verdict.Grade = "F"
-			verdict.TriggerLayer = "L3_policy_studio:" + ruleEval.RuleName
-		} else if verdict.Verdict == "pass" {
-			verdict.Verdict = "quarantine"
-			verdict.Grade = "D"
-			verdict.TriggerLayer = "L3_policy_studio:" + ruleEval.RuleName
-		}
 	}
 
 	// Allocate dedicated/shared IP Pool honoring 30-day warmup caps & forward routing headers to KumoMTA (S2-12)
@@ -738,7 +715,7 @@ func (s *Server) handleGuardCheck(w http.ResponseWriter, r *http.Request) {
 		recipients = []string{req.To}
 	}
 
-	verdict, err := s.guard.Evaluate(r.Context(), guard.EvaluateRequest{
+	verdict, err := s.evaluateOutboundGuard(r.Context(), guard.EvaluateRequest{
 		WorkspaceID: principal.WorkspaceID,
 		TrustTier:   principal.TrustTier,
 		StreamType:  req.StreamType,
@@ -840,7 +817,7 @@ func (s *Server) handleReleaseQuarantine(w http.ResponseWriter, r *http.Request)
 	}
 	// Enforce live workspace freeze, kill switches, and billing standing before releasing quarantined mail (S4-18).
 	tp := s.messages.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
-	if tp.AutoFrozen {
+	if tp.AutoFrozen || tp.AdminFrozen {
 		writeError(w, http.StatusUnprocessableEntity, "workspace_frozen", tp.FreezeReason)
 		return
 	}

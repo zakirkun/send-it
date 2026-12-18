@@ -93,6 +93,8 @@ export interface MailboxMessage {
   labels?: string[];
   size_bytes: number;
   guard_verdict: string;
+  hard_floor_locked?: boolean;
+  guard_symbols?: string[];
   spam_score: number;
   ai_phish_score: number;
   received_at: string;
@@ -250,15 +252,19 @@ export const sendFromMailbox = (
     subject: string;
     text_body: string;
     html_body?: string;
+    attachments?: Array<{ filename: string; content_type?: string; size_bytes?: number }>;
     in_reply_to?: string;
     thread_id?: string;
     draft_id?: string;
   }
 ) =>
   mbReq<{
-    message: MailboxMessage;
-    dispatch: Record<string, unknown>;
-    local_delivered_count: number;
+    status?: string;
+    quarantine_id?: string;
+    reason?: string;
+    message?: MailboxMessage;
+    dispatch?: Record<string, unknown>;
+    local_delivered_count?: number;
   }>(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/send`, token, {
     method: "POST",
     body: JSON.stringify(payload),

@@ -16,8 +16,12 @@ import (
 	"time"
 
 	"github.com/send-it/sendit-core/internal/infrastructure/config"
+	"github.com/send-it/sendit-core/internal/infrastructure/guard"
 	"github.com/send-it/sendit-core/internal/infrastructure/persistence"
 )
+
+// ErrHardFloorLocked is returned when a user tries to move a Hard-Safety-Floor blocked malware/phishing email into Inbox/Archive.
+var ErrHardFloorLocked = errors.New("hard safety floor blocked malware/phishing message cannot be moved to inbox or archive; delete or empty spam instead")
 
 const (
 	mailboxPBKDF2Iterations = 100_000
@@ -103,12 +107,14 @@ type Message struct {
 	IsRead       bool         `json:"is_read"`
 	IsStarred    bool         `json:"is_starred"`
 	Labels       []string     `json:"labels,omitempty"`
-	SizeBytes    int64        `json:"size_bytes"`
-	GuardVerdict string       `json:"guard_verdict"` // pass | quarantine | block
-	SpamScore    float64      `json:"spam_score"`
-	AIPhishScore float64      `json:"ai_phish_score"`
-	ReceivedAt   time.Time    `json:"received_at"`
-	UpdatedAt    time.Time    `json:"updated_at"`
+	SizeBytes       int64        `json:"size_bytes"`
+	GuardVerdict    string       `json:"guard_verdict"` // pass | quarantine | block
+	HardFloorLocked bool         `json:"hard_floor_locked"`
+	GuardSymbols    []string     `json:"guard_symbols,omitempty"`
+	SpamScore       float64      `json:"spam_score"`
+	AIPhishScore    float64      `json:"ai_phish_score"`
+	ReceivedAt      time.Time    `json:"received_at"`
+	UpdatedAt       time.Time    `json:"updated_at"`
 }
 
 type FolderCounts struct {
@@ -153,20 +159,22 @@ type UpdateMessagePatch struct {
 }
 
 type DeliverInboundInput struct {
-	WorkspaceID  string
-	From         string
-	To           []string
-	CC           []string
-	Subject      string
-	MessageIDHdr string
-	InReplyTo    string
-	TextBody     string
-	HTMLBody     string
-	Attachments  []Attachment
-	GuardVerdict string
-	SpamScore    float64
-	AIPhishScore float64
-	RawMIME      string
+	WorkspaceID     string
+	From            string
+	To              []string
+	CC              []string
+	Subject         string
+	MessageIDHdr    string
+	InReplyTo       string
+	TextBody        string
+	HTMLBody        string
+	Attachments     []Attachment
+	GuardVerdict    string
+	HardFloorLocked bool
+	GuardSymbols    []string
+	SpamScore       float64
+	AIPhishScore    float64
+	RawMIME         string
 }
 
 type PlatformSummary struct {
@@ -321,12 +329,14 @@ func (m *Manager) seedDevFixtures() {
 			Subject:      "URGENT!!! Verifikasi Perubahan Tarif Transfer Rp 150.000",
 			TextBody:     "Rekening perusahaan Anda akan dikenakan tarif baru. Buka lampiran cek_formulir_tarif.apk segera untuk pembatalan.",
 			Attachments:  []Attachment{{Filename: "cek_formulir_tarif.apk", ContentType: "application/vnd.android.package-archive", SizeBytes: 421888}},
-			IsRead:       false,
-			IsStarred:    false,
-			Labels:       []string{"guard:hard-floor"},
-			GuardVerdict: "block",
-			SpamScore:    15.4,
-			AIPhishScore: 0.97,
+			IsRead:          false,
+			IsStarred:       false,
+			Labels:          []string{"guard:hard-floor"},
+			GuardVerdict:    "block",
+			HardFloorLocked: true,
+			GuardSymbols:    []string{"HARD_FLOOR_EXECUTABLE_ATTACHMENT", "HARD_FLOOR_ID_BANK_PHISHING"},
+			SpamScore:       15.4,
+			AIPhishScore:    0.97,
 			ReceivedAt:   now.Add(-5 * time.Hour),
 			UpdatedAt:    now.Add(-5 * time.Hour),
 		},
@@ -500,6 +510,9 @@ func cloneMessage(in *Message) Message {
 	}
 	if in.Attachments != nil {
 		cp.Attachments = append([]Attachment(nil), in.Attachments...)
+	}
+	if in.GuardSymbols != nil {
+		cp.GuardSymbols = append([]string(nil), in.GuardSymbols...)
 	}
 	return cp
 }
@@ -905,20 +918,80 @@ func (m *Manager) resolveThreadIDLocked(mailboxID, inReplyTo, subject string) st
 }
 
 // DeliverInbound delivers an inbound Guard-evaluated email to every matching recipient mailbox (exact, alias, or catch-all).
+// Defense-in-depth: ALWAYS enforces Send-It's Hard Safety Floor in-process and fails safe to Spam when GuardVerdict is omitted.
 func (m *Manager) DeliverInbound(in DeliverInboundInput) ([]Message, error) {
 	if len(in.To) == 0 && len(in.CC) == 0 {
 		return nil, errors.New("at least one recipient is required")
 	}
 	now := time.Now().UTC()
-	verdict := strings.ToLower(strings.TrimSpace(in.GuardVerdict))
-	if verdict == "" {
-		verdict = "pass"
+
+	// Defense-in-depth: re-evaluate deterministic Hard Safety Floor directly on inbound payload.
+	attMeta := make([]guard.AttachmentMeta, 0, len(in.Attachments))
+	for _, a := range in.Attachments {
+		attMeta = append(attMeta, guard.AttachmentMeta{
+			Filename: a.Filename, ContentType: a.ContentType, SizeBytes: a.SizeBytes,
+		})
 	}
+	floorReq := guard.EvaluateRequest{
+		WorkspaceID: in.WorkspaceID,
+		StreamType:  "transactional",
+		From:        in.From,
+		To:          in.To,
+		Subject:     in.Subject,
+		HTML:        in.HTMLBody,
+		Text:        in.TextBody,
+		Attachments: attMeta,
+		DryRun:      true,
+	}
+	verdict := strings.ToLower(strings.TrimSpace(in.GuardVerdict))
+	unverified := verdict == ""
+	if unverified {
+		// Fail-closed: never treat an unevaluated inbound message as "pass".
+		verdict = "quarantine"
+	}
+	merged := guard.EnforceSafetyFloor(floorReq, guard.GuardVerdict{
+		Verdict:      verdict,
+		SpamScore:    in.SpamScore,
+		AIPhishScore: in.AIPhishScore,
+	})
+	verdict = merged.Verdict
+	hardFloorLocked := in.HardFloorLocked || guard.IsHardFloorBlock(merged)
+	if merged.SpamScore > in.SpamScore {
+		in.SpamScore = merged.SpamScore
+	}
+	if merged.AIPhishScore > in.AIPhishScore {
+		in.AIPhishScore = merged.AIPhishScore
+	}
+
+	symbols := append([]string(nil), in.GuardSymbols...)
+	seenSyms := make(map[string]bool, len(symbols))
+	for _, s := range symbols {
+		seenSyms[s] = true
+	}
+	for _, s := range merged.TriggeredSymbols {
+		if !seenSyms[s.Name] {
+			seenSyms[s.Name] = true
+			symbols = append(symbols, s.Name)
+		}
+	}
+
 	targetFolder := FolderInbox
 	var labels []string
-	if verdict == "block" || verdict == "quarantine" || in.SpamScore >= 5.0 || in.AIPhishScore >= 0.70 {
+	if unverified {
+		labels = append(labels, "guard:unverified_quarantine")
+	}
+	if hardFloorLocked || verdict == "block" || verdict == "quarantine" || in.SpamScore >= 5.0 || in.AIPhishScore >= 0.70 {
 		targetFolder = FolderSpam
-		labels = append(labels, "guard:"+verdict)
+		if hardFloorLocked {
+			labels = append(labels, "guard:hard-floor")
+		} else {
+			labels = append(labels, "guard:"+verdict)
+		}
+	}
+
+	safeHTML := in.HTMLBody
+	if hardFloorLocked || targetFolder == FolderSpam {
+		safeHTML = guard.SanitizeDangerousHTML(in.HTMLBody)
 	}
 
 	rcpts := make([]string, 0, len(in.To)+len(in.CC))
@@ -946,29 +1019,31 @@ func (m *Manager) DeliverInbound(in DeliverInboundInput) ([]Message, error) {
 		threadID := m.resolveThreadIDLocked(mb.ID, in.InReplyTo, in.Subject)
 
 		msg := Message{
-			ID:           "mbm_" + randomHex(6),
-			WorkspaceID:  mb.WorkspaceID,
-			MailboxID:    mb.ID,
-			ThreadID:     threadID,
-			MessageIDHdr: msgIDHdr,
-			InReplyTo:    strings.TrimSpace(in.InReplyTo),
-			Direction:    "inbound",
-			Folder:       targetFolder,
-			From:         strings.TrimSpace(in.From),
-			To:           append([]string(nil), in.To...),
-			CC:           append([]string(nil), in.CC...),
-			Subject:      strings.TrimSpace(in.Subject),
-			TextBody:     in.TextBody,
-			HTMLBody:     in.HTMLBody,
-			Attachments:  append([]Attachment(nil), in.Attachments...),
-			IsRead:       false,
-			IsStarred:    false,
-			Labels:       append([]string(nil), labels...),
-			GuardVerdict: verdict,
-			SpamScore:    in.SpamScore,
-			AIPhishScore: in.AIPhishScore,
-			ReceivedAt:   now,
-			UpdatedAt:    now,
+			ID:              "mbm_" + randomHex(6),
+			WorkspaceID:     mb.WorkspaceID,
+			MailboxID:       mb.ID,
+			ThreadID:        threadID,
+			MessageIDHdr:    msgIDHdr,
+			InReplyTo:       strings.TrimSpace(in.InReplyTo),
+			Direction:       "inbound",
+			Folder:          targetFolder,
+			From:            strings.TrimSpace(in.From),
+			To:              append([]string(nil), in.To...),
+			CC:              append([]string(nil), in.CC...),
+			Subject:         strings.TrimSpace(in.Subject),
+			TextBody:        in.TextBody,
+			HTMLBody:        safeHTML,
+			Attachments:     append([]Attachment(nil), in.Attachments...),
+			IsRead:          false,
+			IsStarred:       false,
+			Labels:          append([]string(nil), labels...),
+			GuardVerdict:    verdict,
+			HardFloorLocked: hardFloorLocked,
+			GuardSymbols:    append([]string(nil), symbols...),
+			SpamScore:       in.SpamScore,
+			AIPhishScore:    in.AIPhishScore,
+			ReceivedAt:      now,
+			UpdatedAt:       now,
 		}
 		msg.Snippet = makeSnippet(msg.TextBody, msg.HTMLBody)
 		msg.SizeBytes = estimateMessageBytes(msg)
@@ -1017,6 +1092,9 @@ func (m *Manager) RecordSent(
 	mb, ok := m.mailboxes[mailboxID]
 	if !ok || mb.WorkspaceID != workspaceID {
 		return Message{}, errors.New("mailbox not found")
+	}
+	if mb.Status != "active" {
+		return Message{}, errors.New("mailbox is suspended")
 	}
 	if draftID != "" {
 		if old, exists := m.messages[draftID]; exists && old.MailboxID == mailboxID && old.Folder == FolderDrafts {
@@ -1078,6 +1156,9 @@ func (m *Manager) SaveDraft(
 	mb, ok := m.mailboxes[mailboxID]
 	if !ok || mb.WorkspaceID != workspaceID {
 		return Message{}, errors.New("mailbox not found")
+	}
+	if mb.Status != "active" {
+		return Message{}, errors.New("mailbox is suspended")
 	}
 	if draftID != "" {
 		if existing, exists := m.messages[draftID]; exists && existing.MailboxID == mailboxID && existing.Folder == FolderDrafts {
@@ -1270,6 +1351,13 @@ func (m *Manager) GetThread(workspaceID, mailboxID, threadID string) ([]Message,
 func (m *Manager) UpdateMessage(workspaceID, mailboxID, msgID string, patch UpdateMessagePatch) (Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	mb, mbOK := m.mailboxes[mailboxID]
+	if !mbOK || (workspaceID != "" && mb.WorkspaceID != workspaceID) {
+		return Message{}, errors.New("mailbox not found")
+	}
+	if mb.Status != "active" {
+		return Message{}, errors.New("mailbox is suspended")
+	}
 	msg, ok := m.messages[msgID]
 	if !ok || msg.MailboxID != mailboxID || (workspaceID != "" && msg.WorkspaceID != workspaceID) {
 		return Message{}, errors.New("message not found")
@@ -1284,6 +1372,9 @@ func (m *Manager) UpdateMessage(workspaceID, mailboxID, msgID string, patch Upda
 		f := strings.ToLower(strings.TrimSpace(*patch.Folder))
 		if !validFolders[f] {
 			return Message{}, fmt.Errorf("invalid folder %q", f)
+		}
+		if msg.HardFloorLocked && (f == FolderInbox || f == FolderArchive) {
+			return Message{}, ErrHardFloorLocked
 		}
 		msg.Folder = f
 	}

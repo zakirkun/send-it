@@ -1,5 +1,7 @@
 package dto
 
+import "github.com/send-it/sendit-core/internal/infrastructure/guard"
+
 // CreateMailboxRequest is the transport DTO for POST /v1/mailboxes.
 type CreateMailboxRequest struct {
 	LocalPart   string `json:"local_part"`
@@ -30,15 +32,16 @@ type CreateMailboxAliasRequest struct {
 
 // SendMailboxMessageRequest is the transport DTO for POST /v1/mailboxes/{id}/send.
 type SendMailboxMessageRequest struct {
-	To        []string `json:"to"`
-	CC        []string `json:"cc,omitempty"`
-	BCC       []string `json:"bcc,omitempty"`
-	Subject   string   `json:"subject"`
-	TextBody  string   `json:"text_body"`
-	HTMLBody  string   `json:"html_body,omitempty"`
-	InReplyTo string   `json:"in_reply_to,omitempty"`
-	ThreadID  string   `json:"thread_id,omitempty"`
-	DraftID   string   `json:"draft_id,omitempty"`
+	To          []string               `json:"to"`
+	CC          []string               `json:"cc,omitempty"`
+	BCC         []string               `json:"bcc,omitempty"`
+	Subject     string                 `json:"subject"`
+	TextBody    string                 `json:"text_body"`
+	HTMLBody    string                 `json:"html_body,omitempty"`
+	Attachments []guard.AttachmentMeta `json:"attachments,omitempty"`
+	InReplyTo   string                 `json:"in_reply_to,omitempty"`
+	ThreadID    string                 `json:"thread_id,omitempty"`
+	DraftID     string                 `json:"draft_id,omitempty"`
 }
 
 // SaveMailboxDraftRequest is the transport DTO for POST /v1/mailboxes/{id}/drafts.

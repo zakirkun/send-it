@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -278,7 +279,9 @@ func (s *Server) handleSendFromMailbox(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.enforceRateLimit(w, principal, 1) {
+	tp := s.messages.GetTrustProfile(principal.WorkspaceID, principal.TrustTier)
+	if tp.AutoFrozen || tp.AdminFrozen {
+		writeError(w, http.StatusUnprocessableEntity, "workspace_frozen", tp.FreezeReason)
 		return
 	}
 	mb, found := s.mailboxes.GetMailbox(principal.WorkspaceID, r.PathValue("id"))
@@ -299,6 +302,13 @@ func (s *Server) handleSendFromMailbox(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_payload", "At least one recipient in 'to' is required.")
 		return
 	}
+	allRecipients := make([]string, 0, len(req.To)+len(req.CC)+len(req.BCC))
+	allRecipients = append(allRecipients, req.To...)
+	allRecipients = append(allRecipients, req.CC...)
+	allRecipients = append(allRecipients, req.BCC...)
+	if !s.enforceRateLimit(w, principal, len(allRecipients)) {
+		return
+	}
 	if strings.TrimSpace(req.Subject) == "" {
 		req.Subject = "(no subject)"
 	}
@@ -313,18 +323,15 @@ func (s *Server) handleSendFromMailbox(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fromHeader := fmt.Sprintf("%s <%s>", mb.DisplayName, mb.Address)
-	allRecipients := make([]string, 0, len(req.To)+len(req.CC)+len(req.BCC))
-	allRecipients = append(allRecipients, req.To...)
-	allRecipients = append(allRecipients, req.CC...)
-	allRecipients = append(allRecipients, req.BCC...)
 
 	dispatchRes, statusCode, err := s.processSingleEmail(r.Context(), principal, dto.SendEmailRequest{
-		Stream:  "tx-default",
-		From:    fromHeader,
-		To:      allRecipients,
-		Subject: req.Subject,
-		HTML:    htmlBody,
-		Text:    req.TextBody,
+		Stream:      "tx-default",
+		From:        fromHeader,
+		To:          allRecipients,
+		Subject:     req.Subject,
+		HTML:        htmlBody,
+		Text:        req.TextBody,
+		Attachments: req.Attachments,
 	}, r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "guard_unavailable", err.Error())
@@ -333,20 +340,36 @@ func (s *Server) handleSendFromMailbox(w http.ResponseWriter, r *http.Request) {
 
 	verdict := "pass"
 	var spamScore, aiPhishScore float64
-	if gm, ok := dispatchRes["guard"].(map[string]any); ok {
-		if v, ok := gm["verdict"].(string); ok && v != "" {
+	switch gv := dispatchRes["guard"].(type) {
+	case guard.GuardVerdict:
+		if gv.Verdict != "" {
+			verdict = gv.Verdict
+		}
+		spamScore = gv.SpamScore
+		aiPhishScore = gv.AIPhishScore
+	case *guard.GuardVerdict:
+		if gv != nil {
+			if gv.Verdict != "" {
+				verdict = gv.Verdict
+			}
+			spamScore = gv.SpamScore
+			aiPhishScore = gv.AIPhishScore
+		}
+	case map[string]any:
+		if v, ok := gv["verdict"].(string); ok && v != "" {
 			verdict = v
 		}
-		if sc, ok := gm["spam_score"].(float64); ok {
+		if sc, ok := gv["spam_score"].(float64); ok {
 			spamScore = sc
 		}
-		if ps, ok := gm["ai_phish_score"].(float64); ok {
+		if ps, ok := gv["ai_phish_score"].(float64); ok {
 			aiPhishScore = ps
 		}
 	}
 
-	// If blocked by Guard, return the Guard rejection directly without recording in Sent.
-	if statusCode >= 400 {
+	// If blocked, frozen, quota-rejected, or Guard-quarantined/suppressed, NEVER record as Sent and NEVER locally deliver!
+	dispatchStatus := strings.ToLower(strings.TrimSpace(asString(dispatchRes["status"])))
+	if statusCode >= 400 || dispatchStatus != "queued" || verdict != "pass" {
 		writeJSON(w, statusCode, dispatchRes)
 		return
 	}
@@ -374,7 +397,7 @@ func (s *Server) handleSendFromMailbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Internal local delivery: if any recipient is ALSO a hosted Send-It mailbox, deliver immediately!
+	// Internal local delivery ONLY after passing full 4-Layer Guard + Policy Studio!
 	localDelivered, _ := s.mailboxes.DeliverInbound(mailbox.DeliverInboundInput{
 		WorkspaceID:  "", // Allow cross-mailbox local delivery across hosted domains
 		From:         fromHeader,
@@ -444,6 +467,10 @@ func (s *Server) handlePatchMailboxMessage(w http.ResponseWriter, r *http.Reques
 		SetLabels: req.SetLabels || req.Labels != nil,
 	})
 	if err != nil {
+		if errors.Is(err, mailbox.ErrHardFloorLocked) {
+			writeError(w, http.StatusUnprocessableEntity, "guard_hard_floor_locked", err.Error())
+			return
+		}
 		writeError(w, http.StatusBadRequest, "message_update_error", err.Error())
 		return
 	}
@@ -533,14 +560,14 @@ func (s *Server) handleReceiveMailboxMessage(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	// Evaluate inbound email through the real 4-Layer Anti-Fraud Guard before folder routing!
+	// Evaluate inbound email through unified Hard Safety Floor + 4-Layer Guard + Policy Studio (fail-safe to Spam on error!)
 	attMeta := make([]guard.AttachmentMeta, 0, len(in.Attachments))
 	for _, a := range in.Attachments {
 		attMeta = append(attMeta, guard.AttachmentMeta{
 			Filename: a.Filename, ContentType: a.ContentType, SizeBytes: a.SizeBytes,
 		})
 	}
-	if verdict, gErr := s.guard.Evaluate(r.Context(), guard.EvaluateRequest{
+	verdict, engineDegraded := s.evaluateInboundGuard(r.Context(), guard.EvaluateRequest{
 		WorkspaceID: principal.WorkspaceID,
 		TrustTier:   principal.TrustTier,
 		StreamType:  "transactional",
@@ -551,10 +578,13 @@ func (s *Server) handleReceiveMailboxMessage(w http.ResponseWriter, r *http.Requ
 		Text:        in.TextBody,
 		Attachments: attMeta,
 		DryRun:      true,
-	}); gErr == nil {
-		in.GuardVerdict = verdict.Verdict
-		in.SpamScore = verdict.SpamScore
-		in.AIPhishScore = verdict.AIPhishScore
+	})
+	in.GuardVerdict = verdict.Verdict
+	in.HardFloorLocked = guard.IsHardFloorBlock(verdict)
+	in.SpamScore = verdict.SpamScore
+	in.AIPhishScore = verdict.AIPhishScore
+	for _, sym := range verdict.TriggeredSymbols {
+		in.GuardSymbols = append(in.GuardSymbols, sym.Name)
 	}
 
 	delivered, err := s.mailboxes.DeliverInbound(in)
@@ -566,9 +596,23 @@ func (s *Server) handleReceiveMailboxMessage(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusNotFound, "no_matching_mailbox", "No active hosted mailbox, alias, or catch-all matched the recipient address.")
 		return
 	}
+	if verdict.Verdict == "block" || verdict.Verdict == "quarantine" {
+		s.webhooks.Emit(principal.WorkspaceID, "guard.inbound_"+verdict.Verdict, map[string]any{
+			"from":              in.From,
+			"to":                in.To,
+			"subject":           in.Subject,
+			"verdict":           verdict.Verdict,
+			"hard_floor_locked": in.HardFloorLocked,
+			"engine_degraded":   engineDegraded,
+			"spam_score":        verdict.SpamScore,
+			"ai_phish_score":    verdict.AIPhishScore,
+		})
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"delivered_count": len(delivered),
 		"messages":        delivered,
+		"guard":           verdict,
+		"guard_degraded":  engineDegraded,
 	})
 }
 

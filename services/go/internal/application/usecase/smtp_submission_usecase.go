@@ -233,10 +233,7 @@ func (u *SMTPSubmissionUseCase) Execute(ctx context.Context, req dto.SMTPSubmiss
 		}
 	}
 
-	evalCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-
-	verdict, evalErr := u.guard.Evaluate(evalCtx, guard.EvaluateRequest{
+	evalReq := guard.EvaluateRequest{
 		WorkspaceID: req.WorkspaceID,
 		TrustTier:   effectiveTier,
 		StreamType:  streamType,
@@ -249,12 +246,62 @@ func (u *SMTPSubmissionUseCase) Execute(ctx context.Context, req dto.SMTPSubmiss
 		Headers:     headers,
 		Attachments: attachments,
 		DryRun:      false,
-	})
-	if evalErr != nil {
-		return dto.SMTPSubmissionResult{
-			SMTPCode:    451,
-			SMTPMessage: "4.3.0 Send-It Guard temporarily unavailable, please retry",
+	}
+
+	// 6. Unbypassable in-process Hard Safety Floor (runs even before external Guard Engine)
+	verdict, floorTriggered := guard.EvaluateHardSafetyFloor(evalReq)
+	if !floorTriggered {
+		evalCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+
+		var evalErr error
+		verdict, evalErr = u.guard.Evaluate(evalCtx, evalReq)
+		if evalErr != nil {
+			return dto.SMTPSubmissionResult{
+				SMTPCode:    451,
+				SMTPMessage: "4.3.0 Send-It Guard temporarily unavailable, please retry",
+			}
 		}
+
+		// Apply live Admin Guard Policy Studio thresholds & custom rules on SMTP submissions too.
+		if u.governance != nil {
+			thresholds := u.governance.GetThresholds()
+			if verdict.Verdict == "pass" {
+				if thresholds.BlockSpamScore > 0 && verdict.SpamScore >= thresholds.BlockSpamScore {
+					verdict.Verdict = "block"
+					verdict.Grade = "F"
+					verdict.TriggerLayer = "L3_policy_threshold"
+				} else if thresholds.BlockAIPhish > 0 && verdict.AIPhishScore >= thresholds.BlockAIPhish {
+					verdict.Verdict = "block"
+					verdict.Grade = "F"
+					verdict.TriggerLayer = "L4_policy_threshold"
+				} else if thresholds.QuarantineSpamScore > 0 && verdict.SpamScore >= thresholds.QuarantineSpamScore {
+					verdict.Verdict = "quarantine"
+					verdict.Grade = "D"
+					verdict.TriggerLayer = "L3_policy_threshold"
+				} else if thresholds.QuarantineAIPhish > 0 && verdict.AIPhishScore >= thresholds.QuarantineAIPhish {
+					verdict.Verdict = "quarantine"
+					verdict.Grade = "D"
+					verdict.TriggerLayer = "L4_policy_threshold"
+				}
+			}
+			ruleEval := u.governance.EvaluateCustomRules(req.WorkspaceID, req.MailFrom, subject, bodyText, bodyHTML)
+			if ruleEval.MatchedEnforce {
+				verdict.SpamScore += ruleEval.ScoreBoost
+				if ruleEval.Action == "block" {
+					verdict.Verdict = "block"
+					verdict.Grade = "F"
+					verdict.TriggerLayer = "L3_policy_studio:" + ruleEval.RuleName
+				} else if verdict.Verdict == "pass" {
+					verdict.Verdict = "quarantine"
+					verdict.Grade = "D"
+					verdict.TriggerLayer = "L3_policy_studio:" + ruleEval.RuleName
+				}
+			}
+		}
+
+		// Re-enforce Hard Safety Floor post-merge.
+		verdict = guard.EnforceSafetyFloor(evalReq, verdict)
 	}
 
 	msgID := messaging.NewMessageID()

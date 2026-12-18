@@ -211,20 +211,36 @@ export function WebmailWorkspace({ folder }: { folder: WebmailFolderView }) {
         draft_id: composeDraftId || undefined,
       });
       setComposeOpen(false);
-      setNotice(
-        t(
-          `Message sent through Send-It 4-Layer Guard (${res.message.guard_verdict}).${
-            res.local_delivered_count > 0
-              ? ` Delivered locally to ${res.local_delivered_count} hosted mailbox(es).`
-              : ""
-          }`,
-          `Pesan terkirim melalui Guard 4-Lapis (${res.message.guard_verdict}).${
-            res.local_delivered_count > 0
-              ? ` Terkirim lokal ke ${res.local_delivered_count} mailbox.`
-              : ""
-          }`
-        )
-      );
+      if (res.status === "quarantined") {
+        setNotice(
+          t(
+            `Held in Guard Quarantine (${res.quarantine_id ?? "pending"}) before touching egress IPs.`,
+            `Ditahan di Karantina Guard (${res.quarantine_id ?? "pending"}) sebelum menyentuh IP egress.`
+          )
+        );
+      } else if (res.status === "suppressed") {
+        setNotice(
+          t(
+            `Skipped delivery: recipient is on the workspace suppression list (${res.reason ?? "suppressed"}).`,
+            `Pengiriman dilewati: penerima berada pada daftar supresi (${res.reason ?? "suppressed"}).`
+          )
+        );
+      } else {
+        const verdictLabel = res.message?.guard_verdict ?? "pass";
+        const localCount = res.local_delivered_count ?? 0;
+        setNotice(
+          t(
+            `Message sent through Send-It 4-Layer Guard (${verdictLabel}).${
+              localCount > 0
+                ? ` Delivered locally to ${localCount} hosted mailbox(es).`
+                : ""
+            }`,
+            `Pesan terkirim melalui Guard 4-Lapis (${verdictLabel}).${
+              localCount > 0 ? ` Terkirim lokal ke ${localCount} mailbox.` : ""
+            }`
+          )
+        );
+      }
       await Promise.all([loadMessages(), refreshMailboxes()]);
     } catch (ex) {
       setErr(ex instanceof Error ? ex.message : "Failed to send message");
@@ -646,16 +662,24 @@ export function WebmailWorkspace({ folder }: { folder: WebmailFolderView }) {
                 </button>
                 <button
                   type="button"
+                  disabled={Boolean(selectedMsg.hard_floor_locked && selectedMsg.folder === "spam")}
                   onClick={async () => {
-                    const target: MailboxFolder =
-                      selectedMsg.folder === "spam" ? "inbox" : "spam";
-                    await patchMailboxMessage(apiKey, mailboxId, selectedMsg.id, { folder: target });
-                    await loadMessages();
+                    setErr(null);
+                    try {
+                      const target: MailboxFolder =
+                        selectedMsg.folder === "spam" ? "inbox" : "spam";
+                      await patchMailboxMessage(apiKey, mailboxId, selectedMsg.id, { folder: target });
+                      await loadMessages();
+                    } catch (ex) {
+                      setErr(ex instanceof Error ? ex.message : "Move failed");
+                    }
                   }}
-                  className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-amber-300 hover:bg-amber-500/10"
+                  className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-amber-300 hover:bg-amber-500/10 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {selectedMsg.folder === "spam"
-                    ? t("Not Spam → Inbox", "Bukan Spam → Inbox")
+                    ? selectedMsg.hard_floor_locked
+                      ? t("Locked by Guard Floor", "Terkunci Lantai Guard")
+                      : t("Not Spam → Inbox", "Bukan Spam → Inbox")
                     : t("Report Spam", "Laporkan Spam")}
                 </button>
                 <button
@@ -678,7 +702,7 @@ export function WebmailWorkspace({ folder }: { folder: WebmailFolderView }) {
                 </button>
               </div>
 
-              {selectedMsg.html_body && (
+              {selectedMsg.html_body && !selectedMsg.hard_floor_locked && (
                 <button
                   type="button"
                   onClick={() => setRenderHtml((v) => !v)}
@@ -688,6 +712,49 @@ export function WebmailWorkspace({ folder }: { folder: WebmailFolderView }) {
                 </button>
               )}
             </div>
+
+            {/* Guard Safety Protection Banner for Hard-Floor Blocked or Quarantined Mail */}
+            {(selectedMsg.hard_floor_locked || selectedMsg.guard_verdict === "quarantine") && (
+              <div
+                className={`border-b px-5 py-3 text-xs ${
+                  selectedMsg.hard_floor_locked
+                    ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                    : "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                }`}
+              >
+                <div className="font-semibold">
+                  {selectedMsg.hard_floor_locked
+                    ? t(
+                        "Protected by Send-It Guard Hard Safety Floor — Locked in Spam",
+                        "Dilindungi Lantai Keamanan Mutlak Guard Send-It — Terkunci di Spam"
+                      )
+                    : t(
+                        "Held by Send-It 4-Layer Guard — Review Before Trusting",
+                        "Ditahan oleh Guard 4-Lapis Send-It — Tinjau Sebelum Mempercayai"
+                      )}
+                </div>
+                <p className="mt-0.5 text-[11px] opacity-90">
+                  {selectedMsg.hard_floor_locked
+                    ? t(
+                        "Malware attachment, active script payload, or high-confidence phishing detected. HTML rendering and moving to Inbox are disabled; delete safely.",
+                        "Lampiran berbahaya, skrip aktif, atau phishing terdeteksi. Pratinjau HTML dan pemindahan ke Inbox dinonaktifkan; hapus dengan aman."
+                      )
+                    : t(
+                        "Flagged for elevated spam score or fail-safe Guard check. Verify sender before moving to Inbox.",
+                        "Ditandai karena skor spam tinggi atau pemeriksaan fail-safe Guard. Verifikasi pengirim sebelum memindahkan ke Inbox."
+                      )}
+                </p>
+                {(selectedMsg.guard_symbols?.length ?? 0) > 0 && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono text-[10px]">
+                    {selectedMsg.guard_symbols!.map((sym) => (
+                      <span key={sym} className="rounded bg-black/30 px-1.5 py-0.5">
+                        {sym}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Conversation Thread Messages */}
             <div className="flex-1 space-y-4 overflow-y-auto p-5">
@@ -733,7 +800,7 @@ export function WebmailWorkspace({ folder }: { folder: WebmailFolderView }) {
                     </div>
                   )}
 
-                  {renderHtml && tm.html_body ? (
+                  {renderHtml && tm.html_body && !tm.hard_floor_locked ? (
                     <iframe
                       title={`Email ${tm.id}`}
                       sandbox=""
