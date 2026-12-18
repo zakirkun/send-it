@@ -1,7 +1,23 @@
 # Product & Engineering Roadmap (18 Months) — Send-It
 
 **Planning Horizon:** 18 Months (5 Phases: Phase 0 through Phase 4)  
-**Guiding Execution Principle:** Ship a rock-solid, reputation-safe Transactional + Guard MVP first using Hybrid KumoMTA + AWS SES, build viral developer adoption with a free Pre-Send Spam Checker wedge, then layer full Marketing Broadcasts, AI Phishing Inspection, Dedicated IPs, and Enterprise compliance.
+**Current Sync Date:** 2026-12-18 (Engineering Platform Release-Candidate — Core Phases 0–4, Admin/Customer Waves 1–3, Audit Sprints 0–3, Multi-Page UI, Hosted Mailboxes, Guard Safety Floor & Cross-Platform CI/CD Completed in Repo)  
+**Guiding Execution Principle:** Ship a rock-solid, reputation-safe Transactional + Guard MVP first using Hybrid KumoMTA + AWS SES, build viral developer adoption with a free Pre-Send Spam Checker wedge, then layer full Marketing Broadcasts, Hosted Custom-Domain Mailboxes, AI Phishing Inspection, Dedicated IPs, and Enterprise compliance.
+
+---
+
+## 0. Current Implementation Status Snapshot
+
+| Milestone | Scope Delivered in Repository | Status |
+| :--- | :--- | :---: |
+| **Phases 0–4 Core Platform** | Go `ingest-api` + `smtp-ingress` (22 modules), Rust `guard-engine`, Python `ai-adjudicator`, Hybrid KumoMTA/Postfix/Direct-MX, Postgres/Valkey/NATS/ClickHouse persistence, Go & TypeScript SDKs | **Implemented** |
+| **Domain Onboarding & Internal Admin (Waves 1–3)** | 2048-bit DKIM (`s1`+`s2`) onboarding, Dynamic Explicit-Deny RBAC, SDUI Menus, TOTP/Step-Up MFA, Four-Eyes Approvals, Kill Switches, Guard Policy Studio, KYC, KumoMTA Queues, UU PDP Breach/DSAR/Legal Holds | **Implemented** |
+| **Customer Console Features (Waves 1–3)** | Customer Auth/MFA (`GET /v1/user/auth/me`), Team RBAC, Virtual Sandbox Inbox, Versioned Template Studio (`en`/`id`/`ms`), Visual Block Builder, AI STO, Hosted Preference Center, Contact 360° & Auto-Sunset, Deliverability Coach, Alerts, Self-Serve Billing/NPWP/e-Faktur, SIEM Export, MCP Manifest | **Implemented** |
+| **Clean Architecture & Audit Sprints 0–3** | Full Clean Architecture + DTO refactor, 101-item security/reliability/UX audit remediation (`AUDIT.md`), bilingual EN/ID parity, 0 Dependabot vulnerabilities | **Implemented** |
+| **Multi-Page UI & Landing Refactor** | Daylight Editorial landing (`/` `/pricing` `/guard-engine` `/compliance`), 18-page `/console/*`, 18-page `/admin/*` + `/admin/[...slug]` | **Implemented** |
+| **Hosted Mailboxes & Guard Safety Floor** | Maildir++/Dovecot/Postfix custom-domain mailboxes (`/console/mailboxes`), 3-pane Webmail (`/mail`), Admin Mailbox Oversight (`/admin/mailboxes`), Unbypassable In-Process Hard Safety Floor + Fail-Closed Outbound / Fail-Safe Inbound (`safety_floor.go`, `guard_policy.go`) | **Implemented** |
+| **Cross-Platform CI/CD & Single Installer** | Polyglot `install.sh` (POSIX `sh` + PowerShell 5.1/7+), 6-target native CI/Release CD (`.github/workflows/{ci,release}.yml`, 15/15 green), Next.js `output: "standalone"`, multi-arch GHCR containers | **Implemented** |
+| **External Production Go-Live Dependencies** | Live ONNX model weights, ClamAV `INSTREAM` daemon, live URLhaus/PhishTank feeds, Google Postmaster/SNDS OAuth, live Midtrans/Xendit/Stripe Checkout URLs, leased IPv4 `/24` & PSE Komdigi registration | **External Ops** |
 
 ---
 

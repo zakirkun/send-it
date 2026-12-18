@@ -104,9 +104,10 @@ Why **Go + Rust + TypeScript + Python**? Each runtime is placed strictly where i
 
 | Layer / Service | Language & Framework | Why This Choice? |
 | :--- | :--- | :--- |
-| **`ingest-api`, `smtp-ingress`, `control-plane`, `webhook-dispatcher`, `tracking-edge`** | **Go 1.24+**, `net/http` + `chi`, `emersion/go-smtp`, `pgx/v5`, `sqlc`, `nats.go` | Unbeatable concurrency ergonomics (`goroutines`) for tens of thousands of simultaneous TLS/SMTP/HTTP connections, fast compilation, static single binaries, low memory overhead, and rock-solid networking stdlib. |
+| **`ingest-api`, `smtp-ingress`, `control-plane`, `webhook-dispatcher`, `tracking-edge`, `mailbox`** | **Go 1.25+**, `net/http`, `pgx/v5`, `go-redis/v9`, `nats.go`, `crypto/pbkdf2` | Unbeatable concurrency ergonomics (`goroutines`) for tens of thousands of simultaneous TLS/SMTP/HTTP connections, fast compilation, static `CGO_ENABLED=0` cross-platform binaries (`linux`/`darwin`/`windows` × `amd64`/`arm64`), in-process Hard Safety Floor, and Maildir++ mailbox storage. |
 | **`mta-egress` (KumoMTA), `guard-engine`, `verifier-worker`, `event-ingestor`** | **Rust 1.85+**, `tokio`, `axum`, `ort` (ONNX Runtime), `mail-parser`, `hickory-dns`, `clickhouse-rs` | Zero garbage-collection pauses on the hot Guard & MTA path, memory-safe MIME parsing (a classic C/C++ CVE hotspot!), native zero-copy ONNX inference, and KumoMTA itself is written in Rust. |
-| **Web Console (`app.send-it.io`) & Docs (`docs.send-it.io`)** | **TypeScript 5.8, Next.js 15 (App Router), React 19**, Tailwind CSS v4, shadcn/ui, TanStack Query, React Email, Fumadocs | First-class developer UI, live React Email JSX compilation/preview, interactive API docs, and massive frontend talent pool in Indonesia/SEA and globally. |
+| **Web Surfaces (`(marketing)`, `/console/*`, `/mail`, `/admin/*`, `/preferences/[token]`)** | **TypeScript 5.8, Next.js 15 (`output: "standalone"`), React 19**, Tailwind CSS v4, offline-safe typography, EN/ID i18n | Single standalone Node 20 runtime serving Daylight Editorial marketing pages, 18-page Customer Console, 3-pane Webmail, and 18-page Zero-Trust Admin Panel. |
+| **Native Linux Mailboxes (Optional Server Stack)** | **Dovecot (`993`/`995` IMAP/POP3) + Postfix Virtual Maps + Maildir++** | Industry-standard Native Linux mailbox hosting compatible with Apple Mail, Thunderbird, Outlook, and Send-It Webmail (`/mail`), backed by live config export (`GET /v1/mailboxes/linux-config`). |
 | **`ai-adjudicator` & ML Training Pipeline** | **Python 3.12, FastAPI**, PyTorch, HuggingFace `transformers`, `optimum` (ONNX INT8 export) | Python is strictly **off the synchronous hot path**. It handles offline fine-tuning of Bahasa Indonesia + English phishing classifiers and async LLM escalation for quarantined gray-zone emails. |
 
 ---
@@ -251,3 +252,16 @@ To avoid slowing down transactional OTP API calls, Layer 1 executes sequentially
 | **MVP / Launch** | Up to 25M emails/mo | 1x Managed Postgres HA, 1x ClickHouse node, 1x Valkey/Redis, 3x NATS small nodes, 3x K8s app nodes (Go+Rust+Rspamd+ONNX+Next.js), 2x Bare-metal KumoMTA nodes, 1x `/24` IPv4 lease (~$110), 1x Verifier VPS, Cloudflare R2 | **~$850 – $1,350 / mo** |
 | **Growth** | 100M – 250M emails/mo | HA Postgres + Read Replica, 3-node ClickHouse cluster, HA Valkey cluster, 6x K8s app/Guard nodes (dedicated AVX-512 ONNX pool), 4x Bare-metal KumoMTA nodes, 2x `/24` IPv4 leases (~$220), R2 + Observability | **~$3,200 – $4,800 / mo** |
 | **Scale** | 1B+ emails/mo | Multi-region SG/EU/US pods, 6-node ClickHouse + S3 cold tier, 10+ Bare-metal KumoMTA nodes, `/22` IPv4 space (4x `/24`), Dedicated GPU/CPU ONNX pool | **~$11,000 – $16,000 / mo** *(~$0.014/1k infra COGS!)* |
+
+---
+
+## 6. Cross-Platform Build, Packaging & Distribution Stack
+
+Send-It ships as both a **Managed Cloud / Container stack** and a **Self-Hostable Cross-Platform Binary Suite**:
+
+| Distribution Channel | Targets / Runtimes | Artifacts & Tooling |
+| :--- | :--- | :--- |
+| **Single Polyglot Installer (`install.sh`)** | POSIX `sh`/`bash`/`zsh` (Linux, macOS, WSL, Git Bash) **and** Windows PowerShell 5.1 / 7+ | Single executable file detecting OS/arch, verifying `SHA256SUMS.txt`, bootstrapping cryptographic `.env`, generating `sendit` CLI, optional `--with-web` & `--linux-native`. |
+| **GitHub Release Native Bundles (`.github/workflows/release.yml`)** | `linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, `windows-amd64`, `windows-arm64` | Static Go (`sendit-ingest-api`, `sendit-smtp-ingress`), native Rust (`sendit-guard-engine`), Python `ai-adjudicator`, `infra/` templates, standalone Next.js web bundles (`.tar.gz` & `.zip`), `SHA256SUMS.txt`, `release-manifest.json`. |
+| **Multi-Arch OCI Containers (GHCR)** | `linux/amd64`, `linux/arm64` | Non-root Alpine/Debian images for `send-it-ingest-api`, `send-it-smtp-ingress`, `send-it-guard-engine`, `send-it-ai-adjudicator`, and `send-it-web`. |
+| **Native Linux Server Provisioner (`infra/linux/`)** | Ubuntu 24.04 LTS & Debian 12 | Zero-Docker production installer for `kumomta` / `postfix` / `direct_mx`, Dovecot IMAP/POP3, Let's Encrypt TLS (`0640` certbot hook), sysctl tuning, and 4 hardened systemd units. |

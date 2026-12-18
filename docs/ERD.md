@@ -623,3 +623,121 @@ GROUP BY workspace_id, stream_type, recipient_isp, hour_bucket;
      1. PostgreSQL scrubs `first_name`, `last_name`, `attributes`, sets `email = 'erased_<uuid>@redacted.local'`, `erased_at = NOW()`, and appends an immutable `dsar_erase` record to `contact_consent_logs` (preserving proof of compliance without personal data).
      2. Cloudflare R2 deletes any stored MIME artifacts referencing that recipient.
      3. Note on Suppressions: Per GDPR Art. 17(3)(b) & UU PDP legal obligation exceptions, **a one-way salted SHA-256 hash (`email_hash`) is retained in `suppression_entries`** (with plaintext `email_address` wiped) so the erased user is *never accidentally emailed again* if re-imported!
+
+---
+
+## 8. Domain ERD 4 — Hosted Mailboxes, Aliases, Webmail & Zero-Trust Admin RBAC
+
+Added to model the Hosted Custom-Domain Mailbox suite (`services/go/internal/modules/mailbox`) and Zero-Trust Dynamic RBAC / Governance control plane (`adminauth`, `rbac`, `governance`, `enterprise`):
+
+```mermaid
+erDiagram
+    workspaces ||--o{ hosted_mailboxes : "provisions"
+    hosted_mailboxes ||--o{ mailbox_aliases : "routes_from"
+    hosted_mailboxes ||--o{ mailbox_messages : "stores_in_maildir"
+    admin_users ||--o{ admin_sessions : "authenticates"
+    admin_users }o--o{ admin_roles : "assigned_to"
+    admin_roles ||--o{ admin_menus : "authorizes_sdui"
+    admin_users ||--o{ approval_requests : "maker_checker"
+    admin_users ||--o{ audit_log_entries : "chains_sha256"
+
+    hosted_mailboxes {
+        uuid id PK
+        uuid workspace_id FK
+        string address UK "support@yourdomain.com"
+        string domain
+        string display_name
+        string password_hash "PBKDF2-HMAC-SHA256"
+        string maildir_path "Maildir++ filesystem root"
+        bigint quota_mb
+        bigint used_bytes
+        boolean catch_all
+        boolean auto_reply_enabled
+        string status "active|suspended"
+        timestamptz created_at
+    }
+
+    mailbox_aliases {
+        uuid id PK
+        uuid workspace_id FK
+        uuid target_mailbox_id FK
+        string alias_address UK
+        timestamptz created_at
+    }
+
+    mailbox_messages {
+        uuid id PK
+        uuid mailbox_id FK
+        string thread_id
+        string folder "inbox|sent|drafts|archive|spam|trash"
+        string direction "inbound|outbound|draft"
+        string from_address
+        text_array to_addresses
+        string subject
+        text sanitized_html_body "Active scripts neutralized"
+        text text_body
+        string guard_verdict "pass|quarantine|block"
+        boolean hard_floor_locked "Cannot move Spam -> Inbox"
+        boolean is_read
+        boolean is_starred
+        text_array labels
+        timestamptz created_at
+    }
+
+    admin_users {
+        uuid id PK
+        string email UK
+        string password_hash "PBKDF2-100k"
+        string totp_secret_enc
+        text_array explicit_deny_perms
+        int failed_logins
+        timestamptz locked_until
+        boolean is_active
+    }
+
+    admin_roles {
+        uuid id PK
+        string slug UK
+        boolean is_system
+        text_array permissions
+    }
+
+    admin_menus {
+        uuid id PK
+        string key UK
+        string label
+        string group_label
+        string route "/admin/..."
+        string required_permission
+        boolean step_up_mfa
+        boolean enabled
+    }
+
+    admin_sessions {
+        uuid id PK
+        uuid admin_user_id FK
+        string ip_address
+        timestamptz mfa_verified_at "Step-Up <= 15m"
+        timestamptz expires_at
+        timestamptz revoked_at
+    }
+
+    approval_requests {
+        uuid id PK
+        string action_type
+        uuid maker_admin_id FK
+        uuid checker_admin_id FK "Must differ from maker"
+        jsonb payload
+        string status "pending|approved|rejected"
+    }
+
+    audit_log_entries {
+        uuid id PK
+        string actor_id
+        string action
+        string resource
+        string prev_hash "SHA-256 chain link"
+        string entry_hash "SHA-256 tamper-evident digest"
+        timestamptz created_at
+    }
+```

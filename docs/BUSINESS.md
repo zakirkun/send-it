@@ -41,7 +41,7 @@
 | **Send-It (Ours)** | **Unified Tx + Mkt + Native Guard** | **3,000/mo** | **$15 (Rp 229k)** | **~$37.50 (Growth $49 for 200k)** | **$29/mo (Rp 449k)** | **4-Layer Guard + Pre-Send Spam Checker + AI Phish Inspector + Hygiene** | **Yes (IDR VA/QRIS/E-Wallet + USD Stripe)** |
 
 ### 2.2 Send-It's Unfair Advantages (Positioning Matrix)
-1. **All-in-One Consolidation:** Replaces *SendGrid/SES + Mail-Tester + ZeroBounce + Basic DMARC Monitor* in a single API and dashboard—saving SMBs $80–$300/month in stacked SaaS bills.
+1. **All-in-One Consolidation:** Replaces *SendGrid/SES + Mail-Tester + ZeroBounce + Basic DMARC Monitor + Custom-Domain Team Mailboxes* in a single API, Webmail, and dashboard—saving SMBs $80–$300/month in stacked SaaS bills.
 2. **Transparent, Customer-Facing Guard:** Instead of silently banning a customer when an employee leaks an API key or uploads a dirty CSV list, Send-It quarantines the anomaly, explains *exactly why* (Rspamd symbols + AI Phish explanation), and protects the customer's domain from getting blacklisted.
 3. **Hybrid MTA Cost Curve:** Starting with **KumoMTA + AWS SES overflow** gives Day-1 enterprise deliverability with zero upfront $50k+ IP-warmup burn, then unlocks **82–88% gross margins** as volume migrates onto Send-It's own warmed IPv4 `/24` pools.
 4. **Dual-Market GTM:** Wins Indonesia/SEA rapidly through IDR pricing, QRIS/VA/e-wallet billing, Bahasa Indonesia + English scam/phishing AI detection, and UU PDP consent tooling—while competing head-to-head globally on DX and Guard intelligence in USD.
@@ -85,6 +85,7 @@ Pricing is anchored on **monthly email volume** with generous contact allowances
 3. **Guard-as-a-Service Standalone API:** For enterprises keeping AWS SES / Exchange / Postfix who want to pipe outbound drafts through Send-It's Spam Checker + AI Phishing API: `$19/mo` (`Rp 299,000/mo`) for 25,000 scans, then `$0.50/1k`.
 4. **Extended Compliance Archive (365-Day Encrypted Logs & PII Audit Export):** `$49/mo` (`Rp 749,000/mo`).
 5. **Additional Contact Blocks:** `$10` (`Rp 150,000`) per extra 10,000 active marketing contacts.
+6. **Hosted Custom-Domain Mailboxes & 3-Pane Webmail (`/console/mailboxes` & `/mail`):** Included across tiers for verified sending domains (`support@`, `billing@`, `hello@`) with Guard-protected Maildir++/Dovecot IMAP/POP3/SMTP access; enterprise storage quota expansion and dedicated Private VPC / Self-Hosted Cross-Platform deployment (`install.sh` + multi-arch GHCR images) available under Enterprise licensing.
 
 ---
 

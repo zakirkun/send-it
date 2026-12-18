@@ -1,8 +1,10 @@
 # Developer & Integration Documentation — Send-It
 
-**Base API URL:** `https://api.send-it.io/v1`  
+**Base API URL:** `https://api.send-it.io/v1` *(local dev: `http://localhost:8080/v1`)*  
 **SMTP Relay Host:** `smtp.send-it.io` (Ports `587` STARTTLS, `465` Implicit TLS, `2525` Alt STARTTLS)  
-**API Spec Format:** JSON over HTTPS (TLS 1.3), OpenAPI 3.1 compliant  
+**Hosted Mailbox Protocols:** IMAP `993` (TLS), POP3 `995` (TLS), Webmail `/mail`  
+**API Spec Format:** JSON over HTTPS (TLS 1.3), OpenAPI 3.1 compliant ([`docs/openapi.yaml`](./openapi.yaml) — 243 endpoints)  
+**Operational & CLI Usage:** See [`docs/USAGE.md`](./USAGE.md) for installer, CLI, Console, Webmail, and Linux deployment guides.  
 
 ---
 
@@ -205,17 +207,43 @@ Verifies mailbox deliverability without sending an email (runs via isolated Rust
 }
 ```
 
-### 3.5 Key Management, Campaigns, Suppressions & DSAR Endpoints
+### 3.5 Hosted Mailboxes & Webmail API — `/v1/mailboxes/*`
+
+Manage custom-domain Maildir++/Dovecot mailboxes, aliases, threads, drafts, and Guard-protected send/receive flows:
 
 | Method & Endpoint | Description |
 | :--- | :--- |
-| `POST /v1/domains` / `POST /v1/domains/{id}/verify` | Register sending domain, generate 2048-bit DKIM keys, trigger live DNS verification |
-| `GET /v1/quarantine` / `POST /v1/quarantine/{id}/release` | Inspect quarantined messages (with LLM summary) and release or confirm block |
-| `GET /v1/suppressions` / `DELETE /v1/suppressions/{email}` | Query or manage tenant hard-bounce, complaint, and unsubscribe suppressions |
-| `POST /v1/audiences/{id}/contacts` | Upsert contact with mandatory UU PDP/GDPR `consent_status` & `consent_source` audit trail |
-| `DELETE /v1/contacts/{id}/erase` | Execute UU PDP Art. 43 / GDPR Art. 17 right-to-erasure across Postgres, R2, and retain hashed suppression |
-| `POST /v1/campaigns` / `POST /v1/campaigns/{id}/send` | Create broadcast campaign, run mandatory Pre-Flight Guard Gate, and launch paced delivery |
-| `GET /v1/analytics/deliverability` | Query ClickHouse hourly rollups sliced by `stream`, `domain`, and `recipient_isp` |
+| `GET /v1/mailboxes` / `POST /v1/mailboxes` | List workspace mailboxes & aliases, or provision a new custom-domain mailbox with PBKDF2 app password & Maildir path |
+| `GET /v1/mailboxes/{id}` / `PUT /v1/mailboxes/{id}` / `DELETE /v1/mailboxes/{id}` | Inspect IMAP/POP3/SMTP settings & folder counts, update quota/catch-all/auto-reply/signature, or delete mailbox |
+| `POST /v1/mailboxes/{id}/rotate-password` | Rotate IMAP/POP3/SMTP app password (returned once) |
+| `POST /v1/mailboxes/aliases` / `DELETE /v1/mailboxes/aliases/{id}` | Create or remove custom-domain email aliases |
+| `GET /v1/mailboxes/linux-config` | Export Native Linux Dovecot virtual userdb & Postfix `vmailbox`/`valias` config snippets |
+| `GET /v1/mailboxes/{id}/messages` / `GET /v1/mailboxes/{id}/threads/{threadId}` | Search/list Webmail messages by folder (`inbox`, `sent`, `drafts`, `archive`, `spam`, `trash`), starred, unread, or thread |
+| `POST /v1/mailboxes/{id}/send` / `POST /v1/mailboxes/{id}/drafts` | Compose/reply/forward through the **Fail-Closed 4-Layer Guard + Hard Safety Floor** & MTA, or save drafts |
+| `PATCH /v1/mailboxes/{id}/messages/{msgId}` / `DELETE` / `POST .../empty-folder` | Mark read/starred, move folders (blocks rescuing Hard-Floor Spam Lock messages into Inbox with `403 guard_hard_floor_locked`), or empty Trash/Spam |
+| `POST /v1/mailboxes/receive` | Deliver raw RFC 5322 MIME or structured inbound mail through **Fail-Safe Guard + HTML Script Neutralization** into matching mailbox or alias |
+| `GET /v1/admin/mailboxes` / `PUT /v1/admin/mailboxes/{id}` | Internal Admin platform-wide mailbox oversight, quota resizing, and emergency suspension (Step-Up MFA required) |
+
+### 3.6 Guard Safety Guarantees (Hard Safety Floor, Fail-Closed & Fail-Safe)
+
+Every send, receive, SMTP submission, and mailbox operation enforces invariant safety rules inside Go (`safety_floor.go` + `guard_policy.go`):
+- **Unbypassable Hard Safety Floor:** Executable/APK attachments (`.apk`, `.exe`, `.bat`, `.ps1`, `.jar`, `.dll`, etc.), active HTML XSS payloads (`<script>`, `<iframe>`, `javascript:`, inline `on*=` handlers), lookalike banking/phishing URLs, AI phishing `>= 0.92`, and spam `>= 12.0` are **always blocked** — even in `monitor_only` mode or when external Guard services are degraded.
+- **Fail-Closed Outbound:** REST API, Batch, Mailbox Send, and SMTP Relay refuse delivery (`503` / `451`) if the Guard Engine is unreachable.
+- **Fail-Safe Inbound:** Mailbox Receive and Inbound Parse route to **Spam** (`quarantine`) if the Guard Engine is degraded, strip active scripts from stored HTML, and lock hard-floor threats in Spam (`403 guard_hard_floor_locked`).
+
+### 3.7 Key Management, Campaigns, Suppressions, Deliverability & DSAR Endpoints
+
+| Method & Endpoint | Description |
+| :--- | :--- |
+| `POST /v1/domains` / `POST /v1/domains/{id}/verify` | Register sending domain, generate 2048-bit DKIM keys (`s1`/`s2`), trigger live DNS verification |
+| `GET /v1/quarantine` / `POST /v1/quarantine/{id}/adjudicate` / `.../release` | Inspect quarantined messages, run bilingual AI/LLM adjudication, and release or confirm block |
+| `GET /v1/suppressions` / `POST /v1/suppressions` / `DELETE /v1/suppressions/{email}` | Query or manage tenant hard-bounce, complaint, and unsubscribe suppressions |
+| `POST /v1/audiences/{id}/contacts` / `POST /v1/audiences/{id}/import` | Upsert contacts or bulk CSV hygiene import with UU PDP/GDPR `consent_status` & `consent_source` audit trail |
+| `DELETE /v1/contacts/{id}/erase` | Execute UU PDP Art. 43 / GDPR Art. 17 right-to-erasure across stores (blocked `409` under active legal hold) |
+| `POST /v1/campaigns` / `POST /v1/campaigns/{id}/preflight` / `.../send` | Create broadcast campaign, run mandatory Pre-Flight Guard Gate & A/B testing, and launch paced delivery |
+| `GET /v1/logs` / `GET /v1/messages/{id}` / `POST /v1/messages/{id}/resend` | Inspect message activity timelines (respecting Zero-Body-Retention) and 1-click resend |
+| `GET /v1/deliverability/reputation` / `GET /v1/deliverability/coach` | Query rolling bounce/complaint compliance, RBL/DMARC RUA telemetry, and bilingual 0–100 Health Coach |
+| `GET /v1/enterprise/audit-logs/export` / `GET /v1/developer/mcp-manifest` | Export SHA-256 hash-chained audit logs (`csv`/`ndjson`/`cef`) and fetch AI-agent MCP tool definitions |
 
 ---
 
@@ -254,51 +282,73 @@ MAIL_FROM_NAME="Acme Indonesia"
 
 ## 5. Official SDK Snippets
 
-### TypeScript / Node.js (`npm i @send-it/sdk`)
+### TypeScript / Node.js (`sdks/typescript` — `@send-it/sdk`, Edge & Node 20+)
 ```typescript
-import { SendIt } from '@send-it/sdk';
+import { SendIt, verifySendItWebhook } from "@send-it/sdk";
 
-const sendit = new SendIt(process.env.SENDIT_API_KEY!);
+const sendit = new SendIt(process.env.SENDIT_API_KEY!, {
+  baseUrl: process.env.SENDIT_BASE_URL ?? "https://api.send-it.io",
+});
 
 const res = await sendit.emails.send(
   {
-    stream: 'tx-default',
-    from: 'Acme <no-reply@mail.acme.co.id>',
-    to: ['budi@example.com'],
-    subject: 'Payment Confirmed — Rp 749,000',
-    html: '<p>Thank you! Your invoice #INV-2026-0091 is paid.</p>',
-    options: { zeroBodyRetention: false },
+    stream: "tx-default",
+    from: "Acme <no-reply@mail.acme.co.id>",
+    to: ["budi@example.com"],
+    subject: "Payment Confirmed — Rp 749,000",
+    html: "<p>Thank you! Your invoice #INV-2026-0091 is paid.</p>",
+    options: { zero_body_retention: false, guard_mode: "balanced" },
   },
-  { idempotencyKey: 'inv-2026-0091' }
+  { idempotencyKey: "inv-2026-0091" }
 );
-console.log(res.id, res.guard.spamScore);
+console.log(res.id, res.guard?.spam_score);
+
+// Edge-safe Web Crypto webhook verification (Node 20+, Cloudflare Workers, Deno, Bun)
+const valid = await verifySendItWebhook(rawBody, timestampHeader, signatureHeader, webhookSecret);
 ```
 
-### Go (`go get github.com/send-it/sendit-go`)
+### Go (`sdks/go` — `github.com/send-it/sendit-go`)
 ```go
-client := sendit.NewClient(os.Getenv("SENDIT_API_KEY"))
+client := sendit.NewClient(
+    os.Getenv("SENDIT_API_KEY"),
+    sendit.WithBaseURL("https://api.send-it.io"),
+)
 
-resp, err := client.Emails.Send(ctx, &sendit.SendEmailRequest{
+resp, err := client.SendEmail(ctx, &sendit.SendEmailRequest{
     Stream:  "tx-default",
     From:    "Acme <no-reply@mail.acme.co.id>",
     To:      []string{"budi@example.com"},
     Subject: "Your OTP Code: 492810",
     Text:    "Your verification code is 492810.",
     Options: &sendit.SendOptions{ZeroBodyRetention: true},
-}, sendit.WithIdempotencyKey("otp-88412"))
+}, "otp-88412")
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(resp.ID, resp.Status)
+
+// Constant-time HMAC-SHA256 webhook check
+ok := sendit.VerifyWebhookSignature(rawBody, tsHeader, sigHeader, webhookSecret)
 ```
 
-### Python (`pip install sendit-python`)
+### Python (REST API via `httpx`)
 ```python
-from sendit import SendIt
+import os, httpx
 
-client = SendIt(api_key="sk_live_...")
-check = client.guard.check(
-    from_email="promo@news.acme.co.id",
-    subject="Flash Sale 50% Off Today",
-    html="<p>Shop our verified catalog at <a href='https://acme.co.id/sale'>acme.co.id</a></p>",
+resp = httpx.post(
+    f"{os.environ.get('SENDIT_BASE_URL', 'https://api.send-it.io')}/v1/guard/check",
+    headers={"Authorization": f"Bearer {os.environ['SENDIT_API_KEY']}"},
+    json={
+        "stream_type": "broadcast",
+        "from": "promo@news.acme.co.id",
+        "subject": "Flash Sale 50% Off Today",
+        "html": "<p>Shop our verified catalog at <a href='https://acme.co.id/sale'>acme.co.id</a></p>",
+        "check_dns": True,
+    },
+    timeout=10.0,
 )
-print(f"Deliverability Grade: {check.grade} ({check.deliverability_score}/100)")
+check = resp.json()
+print(f"Deliverability Grade: {check['grade']} ({check['deliverability_score']}/100)")
 ```
 
 ---

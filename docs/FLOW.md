@@ -359,3 +359,49 @@ sequenceDiagram
         end
     end
 ```
+
+---
+
+## 9. Hosted Mailbox Send & Receive Guard Safety Pipeline
+
+Every hosted mailbox send (`/v1/mailboxes/{id}/send`) and receive (`/v1/mailboxes/receive`) passes through the **In-Process Hard Safety Floor (`safety_floor.go`)** and **Fail-Closed / Fail-Safe Policy (`guard_policy.go`)** — guaranteeing zero unchecked outbound traffic and zero dangerous payloads landing in Inbox.
+
+```mermaid
+flowchart TD
+    subgraph Outbound["Hosted Mailbox Outbound Send (Fail-Closed)"]
+        MS["POST /v1/mailboxes/{id}/send"] --> M_CHK{"Mailbox Active &\nWorkspace Not AdminFrozen?"}
+        M_CHK -->|"Suspended / Frozen"| M_ERR["403 / 422 Refused"]
+        M_CHK -->|"Active"| FLOOR_O["1. In-Process Hard Safety Floor\n(APK/EXE, <script>, Threat URLs, EN/ID Phish)"]
+        FLOOR_O -->|"Hard Floor Hit"| M_BLK["422 HARD BLOCK\n(Never bypassable)"]
+        FLOOR_O -->|"Clean"| ENG_O["2. External 4-Layer Guard Engine\n+ Admin Policy Studio"]
+        ENG_O -->|"Engine Unreachable"| M_503["503 FAIL-CLOSED\n(Refuse Dispatch)"]
+        ENG_O -->|"Block / Quarantine"| M_HOLD["Block (422) or Quarantine Queue"]
+        ENG_O -->|"Pass"| MTA_O["Sign DKIM & Dispatch via MTA\nSave Copy to Maildir Sent"]
+    end
+
+    subgraph Inbound["Hosted Mailbox Inbound Receive (Fail-Safe)"]
+        MR["POST /v1/mailboxes/receive"] --> SAN["1. Strip Active HTML Scripts\n(<script>, <iframe>, on*=, javascript:)"]
+        SAN --> FLOOR_I["2. In-Process Hard Safety Floor"]
+        FLOOR_I --> ENG_I["3. External 4-Layer Guard Engine\n+ Admin Policy Studio"]
+        ENG_I -->|"Engine Degraded"| SPAM_SAFE["FAIL-SAFE: Route to Spam\n(GUARD_ENGINE_DEGRADED_QUARANTINE)"]
+        ENG_I -->|"Hard Floor Hit"| SPAM_LOCK["Route to Spam + Hard-Floor Lock\n(403 Blocks Moving Spam -> Inbox)"]
+        ENG_I -->|"Soft Spam / Quarantine"| SPAM_REV["Route to Spam Folder\n(User Review Allowed)"]
+        ENG_I -->|"Pass"| INBOX["Deliver to Maildir++ Inbox\n(Webmail / Dovecot IMAP)"]
+    end
+```
+
+---
+
+## 10. Cross-Platform Release CD & Universal Polyglot Installer Flow
+
+```mermaid
+flowchart LR
+    TAG["git tag vX.Y.Z\n(or workflow_dispatch)"] --> PRE["Preflight Tests\n(Go -race, Rust, Python)"]
+    PRE --> MAT["6-Target Native Matrix\nlinux/darwin/windows x amd64/arm64"]
+    PRE --> WEB_B["Next.js 15 Standalone\n(.tar.gz + .zip)"]
+    PRE --> OCI["Multi-Arch GHCR Containers\n(linux/amd64, linux/arm64)"]
+    MAT --> REL["GitHub Release\nSHA256SUMS.txt + release-manifest.json + install.sh"]
+    WEB_B --> REL
+    REL --> INST["Single Polyglot install.sh\n(POSIX sh + PowerShell 5.1/7+)"]
+    INST --> VER["Auto-Detect OS/Arch -> Verify SHA-256\n-> Generate .env Secrets -> Install sendit CLI"]
+```

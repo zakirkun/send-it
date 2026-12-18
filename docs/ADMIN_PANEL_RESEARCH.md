@@ -1,7 +1,7 @@
 # Deep Feature Research: Enterprise ESP Internal / Admin Panel — Send-It
 
-**Status:** Research & Product Blueprint  
-**Applies To:** Send-It Internal Operations Portal (`/admin`)  
+**Status:** Implemented Across Waves 1–3 + Multi-Page `/admin/*` (18 Dedicated Pages incl. `/admin/mailboxes`)  
+**Applies To:** Send-It Internal Operations Portal (`/admin/*`)  
 **Companion Architecture Doc:** [`docs/ADMIN_PANEL.md`](./ADMIN_PANEL.md)  
 **Target Benchmarks:** Postmark (ActiveCampaign), Twilio SendGrid, Sinch Mailgun, Amazon SES, Brevo, KumoMTA Ops  
 **Regulatory Scope:** SOC 2 Type II, ISO 27001, GDPR, Indonesia UU PDP (Law No. 27/2022), PSE Komdigi (PP 71/2019), Coretax PMK 131/2024  
@@ -24,24 +24,25 @@ Running an Email Service Provider (ESP) is fundamentally different from running 
 
 ---
 
-## 2. Current Send-It Baseline vs. Gap Analysis
+## 2. Current Send-It Implementation Status (Synced with Codebase)
 
-An exact audit of the current codebase (`services/go` + `apps/web/src/app/admin/`) shows strong Zero-Trust governance foundations already live, alongside specific operational modules that have backend logic waiting for admin UI wiring and net-new enterprise ESP capabilities.
+All 3 implementation waves plus multi-page Next.js routing (`60fee26`), Hosted Mailbox Oversight (`7caf483`), and Unbypassable Guard Safety Floor (`b17a987`) are live across `services/go/internal/modules/` and `apps/web/src/app/admin/`:
 
-| Capability Area | Current Status in Repo | Gap / Opportunity |
+| Capability Area | Current Status in Repo | Remaining External Infra / Production Hooks |
 | :--- | :--- | :--- |
-| **Admin Auth, TOTP MFA, Step-Up MFA, Revocable Sessions, Global IP CIDR** | **Live (Backend + UI)** (`internal/adminsec`, `SecurityCenterPanel.tsx`) | Add WebAuthn/Passkeys (FIDO2), per-admin IP allowlists, and SIEM webhook export |
-| **Dynamic RBAC (`Deny > Allow > Default Deny`) & SDUI Menus** | **Live (Backend + UI)** (`internal/rbac`, `RbacManagerPanel.tsx`, `MenuBuilderPanel.tsx`) | Add **Maker-Checker (Four-Eyes Approval)** workflow & ABAC region scoping |
-| **Domain Onboarding Approvals** | **Live (Backend + UI)** (`internal/domains`, `AdminDomainsTab.tsx`) | Add lookalike/brand-impersonation check, BIMI/VMC verification, DKIM age alerts |
-| **SHA-256 Tamper-Evident Audit Chain** | **Live (Backend + UI)** (`internal/enterprise`, `SecurityCenterPanel.tsx`) | Add before/after JSON diff viewer, CSV/SIEM export, and filter by actor/action/resource |
-| **JIT Tenant Impersonation ("Ghosting")** | **Live (Backend + UI)** (`POST /v1/admin/tenants/{id}/impersonate`) | Add full **Tenant 360°** workbench, PII field masking, and automatic customer notification email |
-| **Abuse Desk, Quarantine & Python AI Adjudicator** | **Backend exists (tenant-scoped); Admin UI missing** | Needs cross-tenant Global Quarantine Queue, Safe HTML/MIME/URL viewer, AI Adjudicator controls, and Workspace Unfreeze UI |
-| **MTA Fleet, Dedicated IP Pools, Warmup, RBL & DMARC** | **Backend exists; Admin UI missing** | Needs Admin MTA Control Plane, live KumoMTA queue/traffic-shaping console, Gmail Postmaster & MS SNDS radar |
-| **Revenue, Dual-Currency Billing & Coretax e-Faktur** | **Backend exists; Admin UI missing** | Needs Admin FinOps console (IDR/USD MRR, plan overrides, credit notes, chargeback auto-freeze, e-Faktur batch export) |
-| **Emergency Kill Switches & Feature Flags** | **Not yet built** | High-priority SRE safety guardrail (instant broadcast pause, global SES failover, per-tenant quota overrides) |
-| **Global Message Trace, SMTP Transcripts & Webhook DLQ** | **Not yet built** | #1 daily time-saver for L1/L2 Support and Deliverability Engineers |
-| **Guard Policy Studio & Global Suppression Manager** | **Not yet built** | Live tuning of Rust Guard / Rspamd rules with shadow/dry-run mode + global bounce/trap suppression lookup |
-| **UU PDP 3×24h Breach & DSAR Compliance Portal** | **DSAR erase exists per-tenant; Admin Compliance Portal missing** | Critical for Indonesia UU PDP (Law No. 27/2022) & PSE Komdigi legal readiness |
+| **Admin Auth, TOTP MFA, Step-Up MFA, Revocable Sessions, Global IP CIDR** | **Live (Backend + `/admin/security`)** (`modules/adminauth`, `SecurityCenterPanel.tsx`) | Browser WebAuthn CBOR/COSE ceremony (`S1-15`) |
+| **Dynamic RBAC (`Deny > Allow > Default Deny`), SDUI Menus & Four-Eyes Approvals** | **Live (Backend + `/admin/rbac`, `/admin/menus`, `/admin/approvals`)** (`modules/rbac`, `modules/governance`) | ABAC region scoping (future) |
+| **Domain Onboarding Approvals & Brand Lookalike Check** | **Live (Backend + `/admin/domains`, `/admin/kyc`)** (`modules/domainonboarding`, `modules/compliance`) | Live BIMI/VMC external CA fetch |
+| **SHA-256 Tamper-Evident Audit Chain & SIEM Export** | **Live (Backend + `/admin/audit`)** (`modules/enterprise`) | External SIEM push connector |
+| **Tenant 360° & 15m TTL JIT Impersonation ("Ghosting")** | **Live (Backend + `/admin/tenants`)** (`POST /v1/admin/tenants/{id}/impersonate`) | Automated customer notification email hook |
+| **Abuse Desk, Global Quarantine & Python AI Adjudicator** | **Live (Backend + `/admin/abuse`)** (`modules/messaging`, `services/python/ai-adjudicator`) | Live ONNX model weights (`S3-02`) |
+| **Guard Policy Studio, Hard Safety Floor & Global Suppression Registry** | **Live (Backend + `/admin/guard-studio`)** (`modules/governance`, `guard/safety_floor.go`, `httpapi/guard_policy.go`) | Live URLhaus/PhishTank/50k DEA sync feeds |
+| **Hosted Mailbox Oversight (`/admin/mailboxes`)** | **Live (Backend + `/admin/mailboxes`)** (`modules/mailbox`, Step-Up MFA suspend/quota resize) | Live Dovecot `doveadm` RPC bridge |
+| **MTA Fleet, Dedicated IP Pools, Warmup, RBL, KumoMTA Queues & Shaping** | **Live (Backend + `/admin/mta`, `/admin/queues`)** (`modules/ippool`, `modules/deliverability`, `modules/compliance`, `infra/kumomta/init.lua`) | Live Google Postmaster / MS SNDS OAuth polling |
+| **Emergency Kill Switches, Feature Flags & Ticket-Bound Quota Overrides** | **Live (Backend + `/admin/killswitches`)** (`modules/governance`) | CLI break-glass binary wrapper |
+| **Global Message Trace & Webhook DLQ Replay** | **Live (Backend + `/admin/trace`)** (`modules/messaging`, `modules/webhooks`) | Live remote MX raw SMTP wire transcript capture |
+| **Dual-Currency Billing, Dunning, Chargebacks & Coretax e-Faktur** | **Live (Backend + `/admin/billing`)** (`modules/billing`, `modules/enterprise`) | Live Midtrans Snap / Xendit / Stripe Checkout redirect creation |
+| **UU PDP 3×24h Breach Tracker, Cascading DSAR & PSE Komdigi Legal Holds** | **Live (Backend + `/admin/privacy`)** (`modules/compliance`) | Automated external regulator export templates |
 
 ---
 
@@ -255,7 +256,7 @@ sequenceDiagram
 
 ## 5. Proposed RBAC Permission Catalog Expansion
 
-Building directly onto the 20 existing permissions in [`services/go/internal/rbac/rbac.go`](../services/go/internal/rbac/rbac.go):
+Building directly onto the base permissions in [`services/go/internal/modules/rbac/engine.go`](../services/go/internal/modules/rbac/engine.go):
 
 | Module | New Permission Slug | Step-Up MFA | Four-Eyes? | Intended Role(s) |
 | :--- | :--- | :---: | :---: | :--- |
@@ -286,12 +287,12 @@ Building directly onto the 20 existing permissions in [`services/go/internal/rba
 
 ### Wave 2 — Enterprise Safety Guardrails & Policy Control (**Implemented**)
 *Eliminates single-admin blast radius and unlocks real-time operations without redeployments.*
-5. **[Done] Maker-Checker (Four-Eyes Approval Queue)** (`internal/opsguard`, `ApprovalsPanel.tsx`, `/v1/admin/approvals/*`: strict `checker != maker` enforcing `403 self_approval_forbidden`, 24h auto-expiry TTL, before/after diff viewer, Step-Up MFA atomic execution).
+5. **[Done] Maker-Checker (Four-Eyes Approval Queue)** (`internal/modules/governance`, `ApprovalsPanel.tsx`, `/v1/admin/approvals/*`: strict `checker != maker` enforcing `403 self_approval_forbidden`, 24h auto-expiry TTL, before/after diff viewer, Step-Up MFA atomic execution).
 6. **[Done] Emergency Kill Switches & Feature Flags / Quota Overrides** (`KillSwitchFlagsPanel.tsx`, `/v1/admin/killswitches/*`, `/v1/admin/flags*`, `/v1/admin/quotas*`: live broadcast pause, global AWS SES failover via Four-Eyes, target MX pause, prerequisite-validated feature flags with stale `>90d` alerts, time-boxed per-tenant quota overrides).
 7. **[Done] Send-It Guard Policy Studio & Global Suppression Manager** (`GuardStudioPanel.tsx`, `/v1/admin/guard-studio/*`, `/v1/admin/suppressions`: live Guard thresholds & Go RE2 rules evaluated in `processSingleEmail` with safe `shadow` dry-run hit stream before flipping to `enforce`, plus audited global suppression delist permanently protecting `spam_trap` entries).
 
 ### Wave 3 — Tier-1 Scale, External Telemetry & Regional Compliance (**Implemented**)
 *Brings Send-It to full SendGrid/Postmark parity plus Indonesia/SEA regulatory leadership.*
-8. **[Done] Tenant KYC & Signup Risk Scoring Queue** (`internal/tier1ops`, `KycVettingPanel.tsx`, `/v1/admin/kyc/*`: automated `0–100` fraud scoring, Indonesian & global brand homoglyph/Levenshtein lookalike detector, progressive `T0→T2/T3` graduation, reject & domain fingerprint ban).
+8. **[Done] Tenant KYC & Signup Risk Scoring Queue** (`internal/modules/compliance`, `KycVettingPanel.tsx`, `/v1/admin/kyc/*`: automated `0–100` fraud scoring, Indonesian & global brand homoglyph/Levenshtein lookalike detector, progressive `T0→T2/T3` graduation, reject & domain fingerprint ban).
 9. **[Done] KumoMTA Live Queue & Traffic Shaping Studio + Google Postmaster v2 & Microsoft SNDS Radar** (`KumoRadarPanel.tsx`, `/v1/admin/queues*`, `/v1/admin/deliverability/*`: dynamic `campaign:tenant@mx` suspend/resume/flush/drop, per-MX rate/concurrency shaping with live Lua export, Postmaster 0.3% spam ceiling & SNDS spam-trap alarms).
 10. **[Done] UU PDP 3×24h Breach War Room, DSAR SHA-256 Certificate Portal, PSE Komdigi Legal Hold, Public Status Publisher & FIDO2 Passkeys** (`PrivacyIncidentPanel.tsx`, `SecurityCenterPanel.tsx`, `/v1/admin/privacy/*`, `GET /v1/status`, `/v1/admin/security/passkeys*`, plus seeded `dpo_compliance` role & `dpo@send-it.io` persona).

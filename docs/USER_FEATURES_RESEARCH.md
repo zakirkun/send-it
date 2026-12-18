@@ -1,7 +1,7 @@
 # Deep Feature Research: User / Customer Console & Developer Experience — Send-It
 
-**Status:** Research & Product Blueprint  
-**Applies To:** Send-It Customer Console (`/`, `/preferences/*`, Public REST & SMTP APIs)  
+**Status:** Implemented Across Waves 1–3 + Multi-Page `/console/*` (18 Dedicated Pages) + Hosted Mailboxes & 3-Pane Webmail (`/mail`)  
+**Applies To:** Send-It Customer Console (`/console/*`), Hosted Webmail (`/mail/*`), Preference Center (`/preferences/*`), Public REST & SMTP APIs  
 **Companion Internal Ops Doc:** [`docs/ADMIN_PANEL_RESEARCH.md`](./ADMIN_PANEL_RESEARCH.md)  
 **Target Benchmarks:** Resend, Postmark, Mailtrap, Brevo, Twilio SendGrid, Loops  
 **Target Personas:** Backend/Full-Stack Developers, Product Engineers, Growth Marketers, Agencies/OEMs, Indonesian PKP Finance Teams  
@@ -26,23 +26,25 @@ Winning customers in the modern Email Service Provider (ESP) market requires com
 
 ---
 
-## 2. Current Send-It Customer Console Audit vs. Gap Analysis
+## 2. Current Send-It Customer Console Implementation Status (Synced with Codebase)
 
-Audit of [`apps/web/src/app/page.tsx`](../apps/web/src/app/page.tsx) and the 8 customer tabs (`DomainsTab`, `BroadcastsTab`, `DeliverabilityTab`, `GuardOpsTab`, `VerifierBillingTab`, `AgencyInboundTab`, `EnterpriseTab`, `WebhooksKeysTab`):
+All 3 customer waves plus multi-page App Router navigation (`5618a68`), Daylight Editorial marketing split (`0e3bf0a`), Hosted Mailboxes & 3-Pane Webmail (`7caf483`), and Guard Safety Enforcement (`b17a987`) are live across `apps/web/src/app/console/`, `apps/web/src/app/mail/`, and `services/go/internal/modules/`:
 
-| Feature Area | Current Status in Repo | Gap / Customer Value Opportunity |
+| Feature Area | Current Status in Repo | Live Surface / Route |
 | :--- | :--- | :--- |
-| **Email Send (`POST /v1/emails`, `/batch`), Idempotency, GCRA Rate Limits** | **Live** | Add **`template_id` + `variables` + `locale`** rendering, **`send_at` scheduled sending**, and **Sandbox catch-all routing** |
-| **4-Layer Send-It Guard Simulator, Quarantine & Suppressions** | **Live** (`GuardOpsTab`) | Add **Inbox Placement / Spam-Word Highlighter** and **1-click Fix-It Deliverability Coach** |
-| **Domain Onboarding Wizard (2048-bit DKIM, SPF/DMARC/MX)** | **Live** (`DomainsTab`) | Add **DNS drift alert hooks**, BIMI preview, and Guided First-Email Checklist |
-| **Audiences, CSV Hygiene Shield, Broadcasts, A/B, Segments** | **Live** (`BroadcastsTab`) | Add **Hosted Preference Center (`/preferences/[token]`)**, **Contact 360°**, **Engagement Scoring**, **Auto-Sunset**, and **Visual Block Builder** |
-| **Dedicated IPs, 30-Day Warmup, RBL, DMARC RUA, Inbound MIME, Agency Sub-Accounts** | **Live** (`DeliverabilityTab`, `AgencyInboundTab`) | Expose **Message Streams manager** and unified **Deliverability Health Score (`0–100`)** |
-| **Automations, SSO/SAML, BYOIP, Residency, SHA-256 Audit, e-Faktur** | **Live** (`EnterpriseTab`, `VerifierBillingTab`) | Add **Self-Serve PKP NPWP Tax Profile**, **Usage Forecast / Hard Spend Caps**, and **Audit SIEM export** |
-| **Customer Account Auth, Guided Onboarding & Workspace Team RBAC** | **Missing (raw API key paste only)** | **Critical P0:** Real Customer Register/Login/MFA, Guided 4-Step Setup Checklist, Team Invites & Workspace RBAC |
-| **Virtual Email Testing Sandbox / Catch-All Inbox** | **Missing** | **Killer DX feature:** Safe staging/dev inbox so devs never accidentally email real customers |
-| **Versioned Email Template Studio + Localization (`id`/`en`)** | **Missing** | **Core SaaS expectation:** Hosted templates with Draft/Publish versions, live preview, mock JSON, and API trigger |
-| **45-Day Rich Activity Timeline & 1-Click Resend** | **Basic flat log table only** | Click any message to see full event timeline (`Ingest → Guard → DKIM → MTA → Open/Click/Bounce`) + Resend |
-| **Workspace Alert Rules (Slack / Discord / Telegram / Email)** | **Missing** | Proactive customer alerts for bounce/complaint spikes, DNS drift, webhook 5xx streaks, and quota exhaustion |
+| **Email Send (`POST /v1/emails`, `/batch`), Idempotency, `send_at` Scheduling, GCRA Rate Limits & Templates** | **Live (Backend + UI)** | `/console`, `/console/streams` |
+| **4-Layer Send-It Guard Simulator, Unbypassable Hard Safety Floor, Quarantine & Suppressions** | **Live (Backend + UI)** | `/console/guard` |
+| **Hosted Custom-Domain Mailboxes, Aliases, Dovecot/Postfix Export & 3-Pane Webmail Client** | **Live (Backend + UI)** | `/console/mailboxes`, `/mail`, `/mail/[folder]` |
+| **Domain Onboarding Wizard (2048-bit DKIM `s1`+`s2`, SPF/DMARC/MX)** | **Live (Backend + UI)** | `/console/domains` |
+| **Audiences, CSV Hygiene Shield, Broadcasts, A/B, Segments, Contact 360° & Auto-Sunset** | **Live (Backend + UI)** | `/console/contacts`, `/console/broadcasts` |
+| **Hosted Preference Center (`/preferences/[token]`) & RFC 8058 One-Click Unsubscribe** | **Live (Backend + UI)** | `/preferences/[token]` |
+| **Versioned Template Studio (`en`/`id`/`ms`), Visual Block Builder & AI Send-Time Optimization** | **Live (Backend + UI)** | `/console/templates`, `/console/visual-builder` |
+| **Virtual Email Testing Sandbox / Catch-All Inbox (102KB Gmail Clip + Guard Score)** | **Live (Backend + UI)** | `/console/sandbox-inbox` |
+| **Customer Account Auth, TOTP MFA, Guided 4-Step Onboarding & Workspace Team RBAC** | **Live (Backend + UI)** | `/console`, `/console/team`, `GET /v1/user/auth/me` |
+| **Dedicated IPs, 30-Day Warmup, RBL, DMARC RUA, Deliverability Health Coach & Proactive Alerts** | **Live (Backend + UI)** | `/console/deliverability`, `/console/coach` |
+| **45-Day Rich Activity Timeline, 1-Click Resend, Scoped API Keys & Signed Webhooks** | **Live (Backend + UI)** | `/console`, `/console/webhooks` |
+| **Self-Serve Billing Forecast, Hard Spend Caps, 16-Digit PKP NPWP & Coretax e-Faktur** | **Live (Backend + UI)** | `/console/billing`, `/console/finops` |
+| **Agency Sub-Accounts, Inbound MIME Parser, SSO/SAML, BYOIP, SIEM Export & MCP Manifest** | **Live (Backend + UI)** | `/console/agency`, `/console/enterprise` |
 
 ---
 

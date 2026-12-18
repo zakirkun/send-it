@@ -18,20 +18,30 @@ Send-It's Internal Admin Panel is engineered around **4 non-negotiable pillars**
 
 ---
 
-## 2. Complete Internal Admin Feature Matrix (10 Operational Modules)
+## 2. Complete Internal Admin Feature Matrix (18 Dedicated Multi-Page Modules)
 
-| Group | Module | Key Capabilities | Required Permission(s) | Step-Up MFA? |
+Every module has its own dedicated Next.js App Router page under `/admin/*` (plus dynamic `/admin/[...slug]` fallback for runtime SDUI custom menus) and shares one persistent Zero-Trust `AdminShell`:
+
+| Group | Route & Module | Key Capabilities | Required Permission(s) | Step-Up MFA? |
 | :--- | :--- | :--- | :--- | :---: |
-| **Overview** | **1. Executive Ops Command** | Platform health, live pending domains, quarantine depth, active admin sessions, SHA-256 audit chain status | `admin:overview:read` | No |
-| **Trust & Safety** | **2. Domain Onboarding Queue** | Cross-workspace customer domains, live DNS checklist, staging DNS override, pool assignment, `T0->T1` promotion, reject, emergency suspend | `admin:domains:read`, `admin:domains:approve`, `admin:domains:suspend` | Suspend / Override |
-| **Trust & Safety** | **3. Abuse Desk & Quarantine** | Global quarantine review, Python AI/LLM bilingual adjudication, workspace circuit-breaker unfreeze, global suppression sync | `admin:guard:read`, `admin:guard:adjudicate`, `admin:guard:unfreeze` | Unfreeze |
-| **Operations** | **4. Tenants & JIT Impersonation** | Search workspaces, inspect Trust Score (`T0–T4`), adjust tiers, launch time-boxed (15m) ticket-justified Tenant Impersonation | `admin:tenants:read`, `admin:tenants:write`, `admin:tenants:impersonate` | **Yes (Impersonate)** |
-| **Infrastructure** | **5. MTA Fleet, IP Pools & RBL** | Shared/dedicated IPv4 fleet, 30-day warmup schedules, instant drain to AWS SES, live DNSBL/RBL scanner, KumoMTA Lua config export | `admin:mta:read`, `admin:mta:manage` | Drain / Blacklist |
-| **Finance** | **6. Billing, Revenue & e-Faktur** | Workspace plans (IDR/USD), overage inspection, Midtrans/Xendit/Stripe status, Indonesia Coretax e-Faktur (PMK 131/2024 11% PPN) | `admin:billing:read`, `admin:billing:manage` | Plan Override |
-| **Governance** | **7. Dynamic RBAC Matrix** | Create/edit/delete custom roles, toggle granular permissions live, manage Admin Users, assign multiple roles & Explicit Deny overrides | `admin:rbac:read`, `admin:rbac:manage` | **Yes (Manage)** |
-| **Governance** | **8. Dynamic Menu Manager** | Create/edit/reorder/toggle server-driven navigation items, bind `required_permission` & `step_up_mfa` metadata without redeploying frontend | `admin:rbac:read`, `admin:rbac:manage` | **Yes (Manage)** |
-| **Security** | **9. Admin Security & Sessions** | View all active admin sessions (IP, UA, MFA freshness), 1-click force-revoke, enroll/rotate TOTP MFA, enforce Global Admin IP CIDR Allowlist | `admin:security:read`, `admin:security:manage` | **Yes (Manage)** |
-| **Security** | **10. Compliance Audit Chain** | Inspect immutable SHA-256 hash-chained platform & impersonation logs, run 1-click cryptographic chain verification | `admin:audit:read`, `admin:audit:verify` | No |
+| **Overview** | **`/admin` — Executive Ops Command** | Platform health, live pending domains, quarantine depth, active admin sessions, SHA-256 audit chain status | `admin:overview:read` | No |
+| **SRE & Safety** | **`/admin/killswitches` — Emergency Kill Switches & Quotas** | Sub-second broadcast pause, global AWS SES failover, target-MX pause, scoped feature flags & ticket-bound quota overrides | `admin:killswitches:read`, `admin:killswitches:manage` | **Yes (Toggle)** |
+| **Governance** | **`/admin/approvals` — Four-Eyes Maker-Checker** | Pending dual-control approval queue for high-impact mutations (kill switches, RBAC elevation, delists) with Maker != Checker enforcement | `admin:approvals:read`, `admin:approvals:decide` | **Yes (Approve)** |
+| **Trust & Safety** | **`/admin/kyc` — Tenant KYC & Brand Lookalike Queue** | Automated signup fraud scoring, Indonesian NIB/NPWP & global KYB vetting, Levenshtein/homoglyph brand impersonation check | `admin:kyc:read`, `admin:kyc:manage` | Reject/Ban |
+| **Trust & Safety** | **`/admin/domains` — Domain Onboarding Queue** | Cross-workspace customer domains, live SPF/DKIM/DMARC/MX checklist, staging DNS override, pool assignment, `T0->T1` promotion, reject, emergency suspend | `admin:domains:read`, `admin:domains:approve`, `admin:domains:suspend` | Suspend / Override |
+| **Trust & Safety** | **`/admin/abuse` — Abuse Desk & Quarantine** | Global quarantine review, Python AI/LLM bilingual adjudication, workspace circuit-breaker freeze/unfreeze (`AdminFrozen`), global suppression sync | `admin:guard:read`, `admin:guard:adjudicate`, `admin:guard:unfreeze` | Freeze / Unfreeze |
+| **Trust & Safety** | **`/admin/guard-studio` — Guard Policy Studio & Suppressions** | Live spam/AI phishing threshold tuning, custom shadow/enforce regex/keyword rules (backed by unbypassable Hard Safety Floor), global suppression lookup & audited delist | `admin:guard:read`, `admin:guard:manage` | **Yes (Enforce / Delist)** |
+| **Mailboxes** | **`/admin/mailboxes` — Hosted Mailbox Oversight** | Platform-wide custom-domain mailbox inventory, Maildir++ quota usage, spam/quarantine counts, emergency mailbox suspend/reactivate & quota resize | `admin:mailboxes:read`, `admin:mailboxes:manage` | **Yes (Suspend / Quota)** |
+| **Operations** | **`/admin/tenants` — Tenants & JIT Impersonation** | Search workspaces, inspect Trust Score (`T0–T4`), adjust tiers, launch time-boxed (15m TTL) ticket-justified Tenant Impersonation | `admin:tenants:read`, `admin:tenants:write`, `admin:tenants:impersonate` | **Yes (Impersonate)** |
+| **Operations** | **`/admin/trace` — Global Message Trace & Webhook DLQ** | End-to-end message timeline search (`Ingest -> Guard -> DKIM -> MTA`), webhook endpoint toggle & DLQ bulk replay | `admin:trace:read`, `admin:webhooks:manage` | No |
+| **Infrastructure** | **`/admin/mta` — MTA Fleet, IP Pools & RBL Radar** | Shared/dedicated IPv4 fleet, 30-day warmup schedules, instant drain to AWS SES, live DNSBL/RBL scanner, Postmaster/SNDS feeds, KumoMTA Lua config export | `admin:mta:read`, `admin:mta:manage` | Drain / Blacklist |
+| **Infrastructure** | **`/admin/queues` — KumoMTA Live Queues & Shaping** | Live queue inspection by destination ISP/tenant, suspend/resume/flush/drop queue actions, and dynamic Lua traffic-shaping controls | `admin:mta:read`, `admin:mta:manage` | **Yes (Drop / Shape)** |
+| **Finance** | **`/admin/billing` — Billing, Revenue & e-Faktur** | Workspace plans (IDR/USD), overage inspection, Midtrans/Xendit/Stripe status, Indonesia Coretax e-Faktur (PMK 131/2024 11% PPN) | `admin:billing:read`, `admin:billing:manage` | Plan Override |
+| **Compliance** | **`/admin/privacy` — UU PDP Breach, DSAR & Legal Holds** | 3×24h UU PDP breach SLA tracker, cascading DSAR erasure fulfillment, PSE Komdigi legal holds (blocking DSAR deletion), platform status incidents | `admin:privacy:read`, `admin:privacy:manage` | **Yes (Legal Hold / DSAR)** |
+| **Governance** | **`/admin/rbac` — Dynamic RBAC Matrix** | Create/edit/delete custom roles, toggle granular permissions live, manage Admin Users, assign multiple roles & Explicit Deny overrides | `admin:rbac:read`, `admin:rbac:manage` | **Yes (Manage)** |
+| **Governance** | **`/admin/menus` — Dynamic Menu Manager** | Create/edit/reorder/toggle server-driven navigation items, bind `required_permission` & `step_up_mfa` metadata without redeploying frontend | `admin:rbac:read`, `admin:rbac:manage` | **Yes (Manage)** |
+| **Security** | **`/admin/security` — Admin Security, Sessions & Passkeys** | View all active admin sessions (IP, UA, MFA freshness), 1-click force-revoke, enroll/rotate TOTP MFA, Passkey registry, Global Admin IP CIDR Allowlist | `admin:security:read`, `admin:security:manage` | **Yes (Manage)** |
+| **Security** | **`/admin/audit` — Compliance Audit Chain** | Inspect immutable SHA-256 hash-chained platform & impersonation logs, run 1-click cryptographic chain verification | `admin:audit:read`, `admin:audit:verify` | No |
 
 ---
 

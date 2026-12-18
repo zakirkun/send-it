@@ -9,8 +9,9 @@ Send-It ships two intentionally distinct surface registers backed by one shared 
    - Warm architectural drafting-paper ground (`#F7F5F0`) paired with crisp pure-white elevated sheets (`#FFFFFF`), recessed specification bands (`#EFECE4`), hairline dividers (`#DAD4C8`), and deep carbon ink typography (`#141413` primary, `#524F48` secondary — strictly ≥ 4.5:1 contrast).
    - Technical instruments embedded inside the marketing narrative (SDK & SMTP Workbench, 4-Layer Guard Dry-Run Inspector, Native Linux KumoMTA SVG Routing Blueprint, Volume & PMK 131/2024 PPN Estimator) switch to a calibrated dark hardware surface (`#111315` / `#171A1E`, border `#282D35`, faint 28px `.mk-instrument-grid`).
 
-2. **Operational Consoles (`/console/*`, `/admin/*`, `/preferences/[token]`) — Obsidian Operational Chrome**
-   - Dark zinc canvas (`#09090b`, panel `#111114`, border `#27272a`) with emerald active indicators (`#10b981` / `#34d399`), tabular numerals, and high-density data tables optimized for sustained engineering, marketing ops, and Zero-Trust Trust & Safety work.
+2. **Operational Consoles & Webmail (`/console/*`, `/mail/*`, `/admin/*`, `/preferences/[token]`) — Obsidian Operational Chrome**
+   - Dark zinc canvas (`#09090b`, panel `#111114`, border `#27272a`) with emerald active indicators (`#10b981` / `#34d399`), tabular numerals, and high-density data tables optimized for sustained engineering, marketing ops, webmail reading/composing, and Zero-Trust Trust & Safety work.
+   - Multi-page Next.js App Router architecture: **18 dedicated `/console/*` pages**, **3-pane `/mail` & `/mail/[folder]` Webmail client** (sandboxed HTML reader with Guard safety badges & Hard-Floor Spam Lock banners), **18 dedicated `/admin/*` pages** (plus dynamic `/admin/[...slug]`), and zero-login **`/preferences/[token]`**.
 
 ## Color Tokens
 

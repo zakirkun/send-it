@@ -316,7 +316,7 @@ if [ ! -f "$ENV_FILE" ]; then
   cat > "$ENV_FILE" <<EOF
 SENDIT_ENV=development
 INGEST_API_ADDR=:8080
-SMTP_LISTEN_ADDR=:2525
+SMTP_INGRESS_ADDR=:2525
 GUARD_ENGINE_URL=http://127.0.0.1:8081
 AI_ADJUDICATOR_URL=http://127.0.0.1:8082
 SENDIT_STATE_FILE=${SENDIT_DIR}/data/state.json
@@ -661,7 +661,7 @@ try {
     $envLines = @(
       "SENDIT_ENV=development",
       "INGEST_API_ADDR=:8080",
-      "SMTP_LISTEN_ADDR=:2525",
+      "SMTP_INGRESS_ADDR=:2525",
       "GUARD_ENGINE_URL=http://127.0.0.1:8081",
       "AI_ADJUDICATOR_URL=http://127.0.0.1:8082",
       "SENDIT_STATE_FILE=$StatePath",

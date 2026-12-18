@@ -1,10 +1,10 @@
 # Product Requirements Document (PRD) — Send-It
 
 **Product Name:** Send-It  
-**Document Version:** 1.0  
+**Document Version:** 2.0 (Synced with Current Implementation)  
 **Target Market:** Indonesia / Southeast Asia & Global  
-**Product Category:** Full-Stack Email Delivery SaaS (Transactional + Marketing/Broadcasts) with Native Anti-Fraud, Spam Checker, and Deliverability Guard  
-**Delivery Model:** Hybrid MTA (Own KumoMTA + IP Pools with AWS SES Warmup/Overflow/Failover)  
+**Product Category:** Full-Stack Email Delivery, Hosted Custom-Domain Mailboxes & Webmail SaaS with Native Unbypassable Anti-Fraud, Spam Checker, and Deliverability Guard  
+**Delivery Model:** Native Linux Hybrid MTA (`KumoMTA` / `Postfix` / `Direct-MX` + AWS SES Warmup/Overflow/Failover) + Maildir++/Dovecot IMAP/POP3  
 
 ---
 
@@ -37,7 +37,7 @@ Modern businesses and developers face three compounding pain points with existin
 
 ## 3. Product Pillars & Functional Requirements
 
-Send-It is organized into **6 Core Product Pillars**. Requirements are prioritized using MoSCoW (`P0 = MVP Launch`, `P1 = Growth/V1.5`, `P2 = Scale/V2`).
+Send-It is organized into **7 Core Product Pillars**. Requirements are prioritized using MoSCoW (`P0 = MVP Launch`, `P1 = Growth/V1.5`, `P2 = Scale/V2`).
 
 ---
 
@@ -139,7 +139,11 @@ This is Send-It's **signature competitive moat**. Every outbound email (and stan
 | :--- | :--- | :--- |
 | **`strict`** | Blocks/quarantines on moderate risk (Spam ≥ 6.0, AI Phish ≥ 0.65), enforces DEA block & strict DMARC alignment | `T0` Sandbox, `T1` Probation, Security-sensitive apps |
 | **`balanced`** (Default) | Blocks high risk (Spam ≥ 8.0, AI Phish ≥ 0.80, any Malware/URLhaus hit), flags medium risk in headers & dashboard | `T2` Standard, `T3` Trusted |
-| **`monitor_only`** | Logs all Guard scores & fires webhooks without blocking (except hard legal/malware/phishing ≥ 0.92 floor which can NEVER be bypassed) | `T4` Enterprise (after security sign-off) |
+| **`monitor_only`** | Logs all Guard scores & fires webhooks without blocking (except the **In-Process Hard Safety Floor**: executable/APK attachments, active `<script>`/`<iframe>` XSS HTML, lookalike phishing URLs, AI phishing `>= 0.92`, and spam `>= 12.0` which can NEVER be bypassed) | `T4` Enterprise (after security sign-off) |
+
+**Non-Negotiable Safety Invariants (All Modes & Surfaces):**
+- **Fail-Closed Outbound:** REST API (`/v1/emails`, `/v1/emails/batch`), SMTP Relay (`587`/`465`/`2525`), and Hosted Mailbox sends (`/v1/mailboxes/{id}/send`) refuse dispatch if the Guard Engine is unreachable.
+- **Fail-Safe Inbound:** Hosted Mailbox receives (`/v1/mailboxes/receive`) and Inbound Parse (`/v1/inbound/parse`) never fail open to Inbox—degraded Guard routes safely to Spam quarantine, strips active HTML scripts server-side, and enforces **Hard-Floor Spam Lock** (`403 guard_hard_floor_locked`) preventing users from rescuing hard-floor threats to Inbox.
 
 ---
 
@@ -208,6 +212,19 @@ This is Send-It's **signature competitive moat**. Every outbound email (and stan
 
 ---
 
+### Pillar 7: Hosted Custom-Domain Mailboxes & 3-Pane Webmail (`P1 — Live`)
+
+- **Custom-Domain Mailbox Provisioning (`/console/mailboxes` & `/v1/mailboxes/*`):**
+  - Provision human & team mailboxes (`support@yourdomain.com`, `billing@yourdomain.com`) with configurable storage quotas, PBKDF2-hashed IMAP/POP3/SMTP app passwords (rotatable on demand), forwarding aliases, catch-all routing, vacation auto-reply, and signatures.
+  - Native Linux **Maildir++** storage (`SENDIT_MAILDIR_ROOT`) and 1-click export of **Dovecot IMAP (`993`)/POP3 (`995`)** virtual `userdb` and **Postfix** `vmailbox`/`valias` config maps (`GET /v1/mailboxes/linux-config`).
+- **3-Pane Webmail Client (`/mail` & `/mail/[folder]`):**
+  - Unified Inbox, Sent, Drafts, Starred, Archive, Spam, and Trash views with conversation threading, compose/reply/forward, draft autosave, folder/label management, and bulk folder emptying.
+  - Protected end-to-end by Send-It's Guard Safety Pipeline: outbound sends run fail-closed through the 4-Layer Guard + Hard Safety Floor, inbound receives run fail-safe with HTML script neutralization, and hard-floor threats remain locked in Spam.
+- **Internal Admin Mailbox Oversight (`/admin/mailboxes`):**
+  - Cross-tenant visibility into mailbox counts, storage utilization, and spam/quarantine volumes with Step-Up MFA protected emergency suspension and quota resizing.
+
+---
+
 ## 4. Non-Functional Requirements (NFRs)
 
 | Category | Requirement / Target |
@@ -237,9 +254,8 @@ This is Send-It's **signature competitive moat**. Every outbound email (and stan
 
 ---
 
-## 6. Out of Scope (Explicit Non-Goals for V1)
+## 6. Out of Scope (Explicit Non-Goals)
 
-To keep engineering velocity sharp and prevent scope creep, the following are explicitly deferred beyond MVP/V1:
-- Full multi-channel CRM (WhatsApp Business API, SMS, Voice, Live Chat) — *Send-It focuses deeply on being the best Email + Guard platform first.*
-- Full Inbound Mailbox Hosting / Webmail Client (IMAP/POP3 mailboxes like Google Workspace or Zoho Mail) — *Send-It provides Inbound Webhook Parsing (`P1`), not human inbox hosting.*
-- Self-hosted open-source community edition — *Managed Cloud SaaS first; Enterprise Private VPC hybrid deployment comes in `P2`.*
+To keep engineering velocity sharp and prevent scope creep, the following remain explicitly outside core email infrastructure scope:
+- Full multi-channel omnichannel CRM (WhatsApp Business API, SMS, Voice, Live Chat) — *Send-It focuses deeply on being the best Email Delivery, Hosted Mailbox & Anti-Fraud Guard platform first.*
+- Enterprise groupware suites (Calendar/CalDAV, Contacts/CardDAV, Cloud Drive, Video Conferencing) — *Send-It delivers Maildir++/Dovecot IMAP/POP3/SMTP & 3-Pane Webmail without bloating into a full office suite.*

@@ -1,14 +1,16 @@
 openapi: 3.1.0
 info:
-  title: Send-It Email & Anti-Fraud Guard API
-  version: 1.0.0-phase1
+  title: Send-It Email, Hosted Mailbox & Anti-Fraud Guard API
+  version: 1.0.0
   description: >
-    Trust-first Transactional & Broadcast Email SaaS API with built-in 4-Layer Guard
-    (Velocity/Trust, Recipient Hygiene, Pre-Send Spam/DNS Checker, and AI Phishing Inspector),
-    2048-bit DKIM Domain Wizard, Quarantine Queue, and HMAC-SHA256 Signed Webhooks.
+    Trust-first Transactional, Broadcast & Hosted Mailbox Email SaaS API with unbypassable
+    4-Layer Guard + In-Process Hard Safety Floor (Velocity/Trust, Recipient Hygiene, Pre-Send
+    Spam/DNS Checker, and EN/ID AI Phishing Inspector), Maildir++/Dovecot Mailboxes,
+    2048-bit DKIM Domain Onboarding, Quarantine Queue, HMAC-SHA256 Signed Webhooks,
+    and Zero-Trust Dynamic RBAC Internal Admin APIs.
 servers:
   - url: http://localhost:8080
-    description: Local Phase 1 Development Server
+    description: Local Development Server
   - url: https://api.send-it.io
     description: Production API
 security:
@@ -338,6 +340,10 @@ paths:
       responses: { "302": { description: Redirect to verified destination URL } }
 
   /t/unsub/{token}:
+    get:
+      summary: Unsubscribe confirmation landing page (does not mutate suppression on scanner GET prefetch; renders POST confirmation)
+      security: []
+      responses: { "200": { description: HTML confirmation form } }
     post:
       summary: RFC 8058 One-Click Unsubscribe POST endpoint (updates consent ledger & suppresses immediately)
       security: []
@@ -616,6 +622,9 @@ paths:
     post: { summary: Add global or workspace suppression entry including hard_bounce, spam_complaint, or spam_trap, responses: { "201": { description: Suppression added } } }
     delete: { summary: Audited delist of non-trap suppression entry (returns 403 spam_trap_protected for verified spam traps; Step-Up MFA), responses: { "200": { description: Delisted }, "403": { description: Verified spam trap protected } } }
 
+  /v1/admin/suppressions/delist:
+    post: { summary: POST alias for audited delist of non-trap suppression entry (returns 403 spam_trap_protected for verified spam traps; Step-Up MFA), responses: { "200": { description: Delisted }, "403": { description: Verified spam trap protected } } }
+
   /v1/status:
     get:
       summary: Public real-time platform status and active incident banners (consumed by customer console)
@@ -760,7 +769,7 @@ paths:
     put: { summary: Update Hosted Preference Center branding, accent color, and bilingual topics, responses: { "200": { description: Config saved } } }
 
   /v1/preferences/token:
-    post: { summary: Mint HMAC-SHA256 signed zero-login subscriber preference token and /preferences/{token} path, responses: { "200": { description: Signed token } } }
+    post: { summary: "Mint HMAC-SHA256 signed zero-login subscriber preference token and /preferences/{token} path", responses: { "200": { description: Signed token } } }
 
   /v1/preferences/{token}:
     get:
@@ -889,6 +898,12 @@ paths:
 
   /v1/admin/mailboxes:
     get: { summary: Platform-wide hosted mailbox oversight and storage/spam KPIs (admin:mailboxes:read), responses: { "200": { description: Admin mailbox inventory } } }
+
+  /v1/admin/auth/dev-totp:
+    get:
+      summary: Development-only helper returning current TOTP code for seeded dev admin accounts (disabled outside SENDIT_ENV=development)
+      security: []
+      responses: { "200": { description: Current dev TOTP code }, "404": { description: Disabled outside development mode } }
 
   /v1/admin/mailboxes/{id}:
     put: { summary: Suspend/reactivate or resize quota on any tenant mailbox (Step-Up MFA required), responses: { "200": { description: Updated mailbox } } }
