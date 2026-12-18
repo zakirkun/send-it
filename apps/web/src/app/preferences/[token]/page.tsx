@@ -8,7 +8,7 @@ import {
   PreferenceCenterConfig,
   savePublicPreferences,
   SubscriberPreference,
-} from "@/lib/userWave2Api";
+} from "@/lib/engagementDeliverabilityApi";
 
 export default function HostedPreferenceCenterPage() {
   const params = useParams<{ token: string }>();

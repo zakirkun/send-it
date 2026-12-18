@@ -1,0 +1,130 @@
+"""Unit tests for AdjudicateQuarantineUseCase, DTO mappers, and FastAPI wiring."""
+
+from __future__ import annotations
+
+import unittest
+
+from src.application.dto.adjudication_dto import AdjudicateEmailRequestDto
+from src.application.usecases.adjudicate_quarantine_usecase import AdjudicateQuarantineUseCase
+from src.domain.deterministic_evaluator import DeterministicAdjudicator
+from src.domain.entities import AdjudicationVerdict, QuarantineMessage, Recommendation
+from src.interfaces.http.fastapi_app import create_app
+
+
+class _StubRemoteAdjudicator:
+    def __init__(self, should_fail: bool = False) -> None:
+        self._should_fail = should_fail
+
+    def is_enabled(self) -> bool:
+        return True
+
+    def evaluate(self, message: QuarantineMessage) -> AdjudicationVerdict:
+        if self._should_fail:
+            raise RuntimeError("remote LLM unreachable")
+        return AdjudicationVerdict(
+            quarantine_id=message.quarantine_id,
+            recommendation=Recommendation.RELEASE,
+            confidence=0.95,
+            provider="llm_remote",
+            explanation_en="Verified benign by remote LLM.",
+            explanation_id="Diverifikasi aman oleh LLM eksternal.",
+            risk_factors=(),
+        )
+
+
+class TestAdjudicateQuarantineUseCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.usecase = AdjudicateQuarantineUseCase(
+            deterministic_evaluator=DeterministicAdjudicator(),
+            remote_adjudicator=None,
+        )
+
+    def test_indonesian_phishing_lure_recommends_block(self) -> None:
+        res = self.usecase.execute(
+            AdjudicateEmailRequestDto(
+                quarantine_id="qrn_001",
+                workspace_id="ws_1",
+                trust_tier="T1",
+                sender="alert@bca-fake.xyz",
+                subject="Verifikasi perubahan tarif transaksi",
+                text_body="Rekening anda terblokir, instal file resi.apk segera.",
+                spam_score=7.4,
+                ai_phish_score=0.81,
+                ai_threat_category="brand_impersonation",
+            )
+        )
+        self.assertEqual(res.recommendation, "block")
+        self.assertGreaterEqual(res.confidence, 0.80)
+        self.assertIn("BLOKIR", res.explanation_id)
+        self.assertEqual(res.provider, "contextual_fallback")
+
+    def test_benign_transactional_invoice_recommends_release(self) -> None:
+        res = self.usecase.execute(
+            AdjudicateEmailRequestDto(
+                quarantine_id="qrn_002",
+                workspace_id="ws_2",
+                trust_tier="T2",
+                sender="billing@acme.co.id",
+                subject="Invoice #2026-0091 Paid",
+                text_body="Thank you, your receipt and faktur are attached.",
+                spam_score=4.8,
+                ai_phish_score=0.12,
+                ai_threat_category="benign",
+            )
+        )
+        self.assertEqual(res.recommendation, "release")
+        self.assertGreaterEqual(res.confidence, 0.80)
+
+    def test_ambiguous_t0_message_escalates(self) -> None:
+        res = self.usecase.execute(
+            AdjudicateEmailRequestDto(
+                quarantine_id="qrn_003",
+                workspace_id="ws_3",
+                trust_tier="T0",
+                sender="hello@newstartup.io",
+                subject="Quick partnership question",
+                text_body="Let us connect this week.",
+                spam_score=5.6,
+                ai_phish_score=0.58,
+                ai_threat_category="suspicious",
+            )
+        )
+        self.assertEqual(res.recommendation, "escalate")
+
+    def test_remote_adjudicator_success_and_graceful_fallback(self) -> None:
+        req = AdjudicateEmailRequestDto(
+            quarantine_id="qrn_004",
+            workspace_id="ws_4",
+            trust_tier="T2",
+            sender="billing@acme.co.id",
+            subject="Invoice #2026-9999",
+            text_body="Receipt attached.",
+            spam_score=2.0,
+            ai_phish_score=0.10,
+        )
+
+        remote_ok = AdjudicateQuarantineUseCase(
+            deterministic_evaluator=DeterministicAdjudicator(),
+            remote_adjudicator=_StubRemoteAdjudicator(should_fail=False),
+        )
+        ok_res = remote_ok.execute(req)
+        self.assertEqual(ok_res.provider, "llm_remote")
+        self.assertEqual(ok_res.recommendation, "release")
+
+        remote_fail = AdjudicateQuarantineUseCase(
+            deterministic_evaluator=DeterministicAdjudicator(),
+            remote_adjudicator=_StubRemoteAdjudicator(should_fail=True),
+        )
+        fallback_res = remote_fail.execute(req)
+        self.assertEqual(fallback_res.provider, "contextual_fallback")
+        self.assertEqual(fallback_res.recommendation, "release")
+
+    def test_fastapi_app_mounts_expected_routes(self) -> None:
+        fastapi_app = create_app(self.usecase)
+        paths = {route.path for route in fastapi_app.routes}
+        self.assertIn("/healthz", paths)
+        self.assertIn("/internal/v1/adjudicate", paths)
+
+
+if __name__ == "__main__":
+    unittest.main()

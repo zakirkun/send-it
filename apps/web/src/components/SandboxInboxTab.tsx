@@ -7,7 +7,7 @@ import {
   fetchSandboxMessages,
   SandboxMessageItem,
   sendAdvancedEmail,
-} from "@/lib/userDxApi";
+} from "@/lib/customerPortalApi";
 
 export function SandboxInboxTab({
   apiKey,

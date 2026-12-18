@@ -10,7 +10,7 @@ import {
   rollbackTemplateVersion,
   sendAdvancedEmail,
   StudioTemplateItem,
-} from "@/lib/userDxApi";
+} from "@/lib/customerPortalApi";
 
 export function TemplatesTab({ apiKey }: { apiKey: string }) {
   const [templates, setTemplates] = useState<StudioTemplateItem[]>([]);

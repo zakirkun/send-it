@@ -12,7 +12,7 @@ import {
   updateWorkspaceAlert,
   WorkspaceAlertDelivery,
   WorkspaceAlertRule,
-} from "@/lib/userWave2Api";
+} from "@/lib/engagementDeliverabilityApi";
 
 type SDKLang = "curl" | "typescript" | "go" | "python" | "php" | "smtp";
 

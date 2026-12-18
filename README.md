@@ -16,6 +16,7 @@
 | **[18-Month Roadmap (`docs/ROADMAP.md`)](./docs/ROADMAP.md)** | Phased execution plan (Phase 0 Foundation through Phase 4 Global Enterprise), exit gates, lean team scaling (4 -> 14), technical risk matrix, and pre-launch deliverability readiness checklist. |
 | **[Developer & API Docs (`docs/DOCS.md`)](./docs/DOCS.md)** | 5-minute quickstart, Bearer/Idempotency/Rate-Limit reference, full JSON specs for Send, Batch, Pre-Send Spam/AI Checker (`/v1/guard/check`), Deep Email Verification (`/v1/verify`), SMTP Relay (`587`/`465`/`2525`), SDK snippets (TS/Go/Python/Laravel), DNS setup, HMAC-SHA256 webhooks, and RFC 3463 bounce codes. |
 | **[OpenAPI 3.1 Specification (`docs/openapi.yaml`)](./docs/openapi.yaml)** | Machine-readable REST API schema covering `/v1/emails`, `/v1/emails/batch`, `/v1/guard/check`, `/v1/domains`, `/v1/quarantine`, `/v1/suppressions`, `/v1/webhooks`, `/v1/api-keys`, `/v1/trust`, and `/v1/admin/*`. |
+| **[Service Architecture (`docs/ARCHITECTURE.md`)](./docs/ARCHITECTURE.md)** | Clean Architecture (`domain`, `application/dto`, `application/usecase`, `infrastructure`, `interfaces`), modular bounded contexts, and naming conventions across Go, Rust, Python, and Next.js. |
 | **[Internal Admin Panel, RBAC & Security (`docs/ADMIN_PANEL.md`)](./docs/ADMIN_PANEL.md)** | Complete ESP Internal Admin Panel architecture: Dynamic RBAC (`Explicit Deny > Allow > Default Deny`), Server-Driven Menu Trees (SDUI), PBKDF2 + RFC 6238 TOTP MFA, Step-Up Auth, Revocable Sessions, JIT Tenant Impersonation, and threat model. |
 
 ---
@@ -32,11 +33,11 @@
 
 ---
 
-## Phase 0 Polyglot Repository Layout
+## Polyglot Clean Architecture Repository Layout
 
 ```text
 send-it/
-├── docs/                           # Complete PRD, Business, Stack, ERD, Flow, Roadmap, API Docs
+├── docs/                           # PRD, Business, Stack, Architecture, ERD, Flow, Roadmap, OpenAPI
 ├── infra/
 │   ├── linux/                      # Native Ubuntu 24.04 / Debian 12 installer, systemd units, Postfix, sysctl
 │   ├── docker-compose.yml          # Optional local dev stack (Postgres, ClickHouse, Valkey, NATS, Rspamd, KumoMTA, Mailpit)
@@ -44,19 +45,24 @@ send-it/
 │   ├── rspamd/local.d/             # Outbound-tuned Rspamd settings (tx_outbound / mkt_outbound)
 │   └── kumomta/init.lua            # Hybrid KumoMTA + AWS SES / Dev Mailpit routing policy
 ├── services/
-│   ├── rust/guard-engine/          # Rust 4-Layer Guard Engine (:8081)
-│   ├── python/ai-adjudicator/      # Python FastAPI Async LLM Quarantine Adjudicator (:8082)
+│   ├── rust/guard-engine/          # Rust 4-Layer Guard Engine (:8081) — domain / application+dto / infrastructure / interfaces
+│   ├── python/ai-adjudicator/      # Python FastAPI Async AI Adjudicator (:8082) — domain / application+dto / infrastructure / interfaces
 │   └── go/
-│       ├── cmd/ingest-api/         # Go REST API (:8080) — Phases 0-4 Complete (v1.0 Enterprise)
-│       ├── cmd/smtp-ingress/       # Go SMTP Relay (:587 STARTTLS / :465 SMTPS / :2525)
-│       └── internal/               # auth, dkim, relay, ratelimit, domains, webhooks, verifier, audiences, campaigns, tracking, billing, ippools, deliverability, workspaces, inbound, automations, enterprise
-├── apps/web/                       # Next.js 15 + React 19 Send-It Console (:3000)
+│       ├── cmd/ingest-api/         # Thin HTTP REST API composition root (:8080)
+│       ├── cmd/smtp-ingress/       # Thin SMTP Relay composition root (:587 STARTTLS / :465 SMTPS / :2525)
+│       └── internal/
+│           ├── application/        # Explicit DTOs (dto/) & cross-module use cases (usecase/)
+│           ├── modules/            # 21 Modular Bounded Contexts (messaging, apikey, adminauth, rbac, domainonboarding, governance, compliance, customerportal, engagement, finopsstudio, ...)
+│           ├── infrastructure/     # config, crypto/{dkim,totp,tracking}, dns, guard, mta, ratelimit
+│           └── interfaces/         # Delivery adapters: httpapi/ & smtpapi/
+├── apps/web/                       # Next.js 15 + React 19 Customer & Admin Consoles (:3000)
 ├── sdks/
 │   ├── typescript/                 # Official @send-it/sdk (zero-dep Fetch + HMAC-SHA256 webhook helper)
 │   └── go/                         # Official github.com/send-it/sendit-go client + tests
 └── scripts/
     ├── dev.ps1                     # Local Windows launcher
     └── build-linux.ps1             # Cross-compile static Linux amd64 Go binaries
+```
 
 ## Native Linux Deployment (Ubuntu 24.04 / Debian 12 — No Docker)
 
@@ -77,7 +83,6 @@ sudo ./infra/linux/install-native-linux.sh \
 To cross-compile static Linux `amd64` Go binaries from Windows first:
 ```powershell
 .\scripts\build-linux.ps1
-```
 ```
 
 ## Local Quickstart (Phase 0)

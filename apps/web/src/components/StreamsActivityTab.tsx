@@ -14,7 +14,7 @@ import {
   saveMessageStream,
   ScheduledEmailItem,
   sendAdvancedEmail,
-} from "@/lib/userDxApi";
+} from "@/lib/customerPortalApi";
 
 export function StreamsActivityTab({ apiKey }: { apiKey: string }) {
   const [streams, setStreams] = useState<MessageStreamItem[]>([]);

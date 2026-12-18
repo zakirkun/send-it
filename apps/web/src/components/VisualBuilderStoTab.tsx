@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { sendAdvancedEmail } from "@/lib/userDxApi";
+import { sendAdvancedEmail } from "@/lib/customerPortalApi";
 import {
   CompiledEmailDesign,
   compileVisualBlocks,
@@ -9,7 +9,7 @@ import {
   EmailBlock,
   saveVisualBuilderTemplate,
   STOPlanResponse,
-} from "@/lib/userWave3Api";
+} from "@/lib/studioFinopsApi";
 
 const INITIAL_BLOCKS: EmailBlock[] = [
   { id: "blk_1", type: "header", heading: "Acme Nusantara" },

@@ -13,7 +13,7 @@ import {
   userEnableMFA,
   userLogin,
   userRegister,
-} from "@/lib/userDxApi";
+} from "@/lib/customerPortalApi";
 
 export function TeamOnboardingTab({
   apiKey,

@@ -1,27 +1,14 @@
-mod engine;
-mod hygiene;
-mod models;
-mod phishing;
-mod spam;
-
-use crate::engine::GuardEngine;
-use crate::models::{AddSuppressionRequest, EvaluateRequest, SuppressionQuery};
-use axum::{
-    extract::{Query, State},
-    http::StatusCode,
-    routing::{get, post},
-    Json, Router,
-};
-use serde_json::json;
+use guard_engine::application::usecases::evaluate_email_usecase::EvaluateEmailUseCase;
+use guard_engine::application::usecases::manage_suppressions_usecase::ManageSuppressionsUseCase;
+use guard_engine::infrastructure::memory_suppression_repository::InMemorySuppressionRepository;
+use guard_engine::infrastructure::memory_velocity_limiter::InMemoryVelocityLimiter;
+use guard_engine::infrastructure::multilingual_phishing_classifier::MultilingualPhishingClassifier;
+use guard_engine::infrastructure::rspamd_spam_scanner::RspamdSpamScanner;
+use guard_engine::interfaces::http::router::{build_router, AppState};
 use std::env;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tracing::info;
-
-#[derive(Clone)]
-struct AppState {
-    engine: Arc<GuardEngine>,
-}
 
 #[tokio::main]
 async fn main() {
@@ -34,97 +21,34 @@ async fn main() {
         .parse()
         .expect("invalid GUARD_ENGINE_ADDR");
 
-    let rspamd_url = env::var("RSPAMD_URL").ok().filter(|s| !s.trim().is_empty());
+    let rspamd_url = env::var("RSPAMD_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+
+    // Wire infrastructure adapters -> application use cases -> HTTP router
+    let suppression_repo = Arc::new(InMemorySuppressionRepository::new());
+    let velocity_limiter = Arc::new(InMemoryVelocityLimiter::new());
+    let spam_scanner = Arc::new(RspamdSpamScanner::new(rspamd_url.clone()));
+    let phishing_classifier = Arc::new(MultilingualPhishingClassifier);
+
     let state = AppState {
-        engine: Arc::new(GuardEngine::new(rspamd_url.clone())),
+        evaluate_email: Arc::new(EvaluateEmailUseCase::new(
+            velocity_limiter,
+            suppression_repo.clone(),
+            spam_scanner,
+            phishing_classifier,
+        )),
+        manage_suppressions: Arc::new(ManageSuppressionsUseCase::new(suppression_repo)),
     };
 
-    let app = Router::new()
-        .route("/healthz", get(healthz))
-        .route("/internal/v1/evaluate", post(evaluate_handler))
-        .route(
-            "/internal/v1/suppressions",
-            get(list_suppressions_handler)
-                .post(add_suppression_handler)
-                .delete(remove_suppression_handler),
-        )
-        .with_state(state);
+    let app = build_router(state);
 
     info!(%addr, ?rspamd_url, "Send-It Rust guard-engine listening");
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind guard-engine address");
 
-    axum::serve(listener, app).await.expect("guard-engine server error");
-}
-
-async fn healthz() -> Json<serde_json::Value> {
-    Json(json!({
-        "service": "guard-engine",
-        "status": "ok",
-        "layers": ["L1_velocity", "L2_hygiene", "L3_spam_url_malware", "L4_ai_phish"]
-    }))
-}
-
-async fn evaluate_handler(
-    State(state): State<AppState>,
-    Json(req): Json<EvaluateRequest>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let verdict = state.engine.evaluate(&req).await;
-    (StatusCode::OK, Json(json!(verdict)))
-}
-
-async fn add_suppression_handler(
-    State(state): State<AppState>,
-    Json(req): Json<AddSuppressionRequest>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    state
-        .engine
-        .hygiene
-        .add_suppression(&req.workspace_id, &req.email);
-    (
-        StatusCode::CREATED,
-        Json(json!({
-            "status": "suppressed",
-            "workspace_id": req.workspace_id,
-            "email": req.email,
-            "reason": req.reason
-        })),
-    )
-}
-
-async fn list_suppressions_handler(
-    State(state): State<AppState>,
-    Query(q): Query<SuppressionQuery>,
-) -> Json<serde_json::Value> {
-    let emails = state.engine.hygiene.list_suppressions(&q.workspace_id);
-    Json(json!({
-        "workspace_id": q.workspace_id,
-        "count": emails.len(),
-        "emails": emails
-    }))
-}
-
-async fn remove_suppression_handler(
-    State(state): State<AppState>,
-    Query(q): Query<SuppressionQuery>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let email = q.email.unwrap_or_default();
-    let removed = state
-        .engine
-        .hygiene
-        .remove_suppression(&q.workspace_id, &email);
-    let status = if removed {
-        StatusCode::OK
-    } else {
-        StatusCode::NOT_FOUND
-    };
-    (
-        status,
-        Json(json!({
-            "removed": removed,
-            "workspace_id": q.workspace_id,
-            "email": email
-        })),
-    )
+    axum::serve(listener, app)
+        .await
+        .expect("guard-engine server error");
 }

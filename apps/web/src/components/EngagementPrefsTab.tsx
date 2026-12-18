@@ -13,7 +13,7 @@ import {
   SunsetPolicy,
   updatePreferenceConfig,
   updateSunsetPolicy,
-} from "@/lib/userWave2Api";
+} from "@/lib/engagementDeliverabilityApi";
 
 export function EngagementPrefsTab({ apiKey }: { apiKey: string }) {
   const [contacts, setContacts] = useState<ContactEngagementItem[]>([]);

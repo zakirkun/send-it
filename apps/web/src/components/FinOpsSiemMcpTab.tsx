@@ -11,7 +11,7 @@ import {
   saveTaxProfile,
   SpendCapPolicy,
   TaxProfile,
-} from "@/lib/userWave3Api";
+} from "@/lib/studioFinopsApi";
 
 function fmtIDR(v: number) {
   return `Rp ${v.toLocaleString("id-ID")}`;
