@@ -36,10 +36,16 @@ export default function RouteError({
             {t("Retry View", "Muat Ulang Tampilan")}
           </button>
           <Link
-            href="/"
+            href="/console"
             className="rounded-lg border border-zinc-700 px-4 py-2 text-zinc-300 hover:bg-zinc-800"
           >
             {t("Back to Console", "Kembali ke Konsol")}
+          </Link>
+          <Link
+            href="/"
+            className="rounded-lg border border-zinc-800 px-4 py-2 text-zinc-400 hover:text-zinc-200"
+          >
+            {t("Home", "Beranda")}
           </Link>
         </div>
       </div>

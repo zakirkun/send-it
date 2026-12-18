@@ -23,11 +23,17 @@ export default function NotFoundPage() {
             href="/"
             className="rounded-lg bg-emerald-500 px-4 py-2 font-semibold text-zinc-950 hover:bg-emerald-400"
           >
+            {t("Landing Home", "Beranda")}
+          </Link>
+          <Link
+            href="/console"
+            className="rounded-lg border border-zinc-700 px-4 py-2 text-zinc-200 hover:bg-zinc-800"
+          >
             {t("Open Console", "Buka Konsol")}
           </Link>
           <Link
             href="/pricing"
-            className="rounded-lg border border-zinc-700 px-4 py-2 text-zinc-200 hover:bg-zinc-800"
+            className="rounded-lg border border-zinc-800 px-4 py-2 text-zinc-400 hover:text-zinc-200"
           >
             {t("View Pricing", "Lihat Harga")}
           </Link>

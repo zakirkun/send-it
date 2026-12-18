@@ -51,12 +51,12 @@ const PRESETS = {
 };
 
 const QUICK_ROUTES = [
-  { href: "/sandbox-inbox", labelEn: "Virtual Sandbox Inbox", labelId: "Kotak Masuk Sandbox" },
-  { href: "/domains", labelEn: "Domains & DKIM", labelId: "Domain & DKIM" },
-  { href: "/templates", labelEn: "Template Studio", labelId: "Studio Templat" },
-  { href: "/deliverability", labelEn: "Deliverability & IP Pools", labelId: "Deliverability & Pool IP" },
-  { href: "/coach", labelEn: "Health Coach & SDK", labelId: "Pelatih Kesehatan & SDK" },
-  { href: "/team", labelEn: "Team & Security", labelId: "Tim & Keamanan" },
+  { href: "/console/sandbox-inbox", labelEn: "Virtual Sandbox Inbox", labelId: "Kotak Masuk Sandbox" },
+  { href: "/console/domains", labelEn: "Domains & DKIM", labelId: "Domain & DKIM" },
+  { href: "/console/templates", labelEn: "Template Studio", labelId: "Studio Templat" },
+  { href: "/console/deliverability", labelEn: "Deliverability & IP Pools", labelId: "Deliverability & Pool IP" },
+  { href: "/console/coach", labelEn: "Health Coach & SDK", labelId: "Pelatih Kesehatan & SDK" },
+  { href: "/console/team", labelEn: "Team & Security", labelId: "Tim & Keamanan" },
 ];
 
 export default function ConsoleSandboxPage() {

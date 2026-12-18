@@ -41,7 +41,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
     items: [
       {
         id: "sandbox",
-        href: "/",
+        href: "/console",
         labelEn: "Guard & Send Sandbox",
         labelId: "Sandbox Guard & Kirim",
         descEn: "Interactive 4-Layer Anti-Fraud Guard check, single & batch email sending, and live audit log.",
@@ -49,7 +49,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "sandbox_inbox",
-        href: "/sandbox-inbox",
+        href: "/console/sandbox-inbox",
         labelEn: "Virtual Sandbox Inbox",
         labelId: "Kotak Masuk Sandbox",
         descEn: "Catch-all testing inbox for CI/CD OTP assertions, HTML clip detection, and link inspection.",
@@ -57,7 +57,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "streams_activity",
-        href: "/streams",
+        href: "/console/streams",
         labelEn: "Streams & Schedule",
         labelId: "Stream & Jadwal Kirim",
         descEn: "Isolate transactional vs broadcast streams, manage scheduled sends, and inspect message timelines.",
@@ -65,7 +65,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "webhooks_keys",
-        href: "/webhooks",
+        href: "/console/webhooks",
         labelEn: "Webhooks & API Keys",
         labelId: "Webhook & Kunci API",
         descEn: "Manage scoped API credentials, HMAC-signed webhook endpoints, and delivery event logs.",
@@ -80,7 +80,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
     items: [
       {
         id: "templates",
-        href: "/templates",
+        href: "/console/templates",
         labelEn: "Template Studio",
         labelId: "Studio Templat",
         descEn: "Versioned multi-locale email templates with variable previews, publishing, and instant rollback.",
@@ -88,7 +88,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "visual_builder_sto",
-        href: "/visual-builder",
+        href: "/console/visual-builder",
         labelEn: "Visual Builder & STO",
         labelId: "Editor Visual & STO",
         descEn: "Block-based email builder, brand kits, dark-mode preview, and Send Time Optimization.",
@@ -96,7 +96,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "broadcasts",
-        href: "/broadcasts",
+        href: "/console/broadcasts",
         labelEn: "Broadcasts & Audiences",
         labelId: "Siaran & Audiens",
         descEn: "Manage subscriber audiences, A/B split experiments, and RFC 8058 one-click broadcasts.",
@@ -104,7 +104,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "engagement_prefs",
-        href: "/contacts",
+        href: "/console/contacts",
         labelEn: "Contacts 360 & Prefs",
         labelId: "Kontak 360 & Preferensi",
         descEn: "Subscriber engagement tiers, Auto-Sunset hygiene sweeps, and Hosted Preference Center tokens.",
@@ -119,7 +119,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
     items: [
       {
         id: "domains",
-        href: "/domains",
+        href: "/console/domains",
         labelEn: "Domains & DKIM",
         labelId: "Domain & DKIM",
         descEn: "Onboard sending domains, verify SPF/2048-bit DKIM/DMARC DNS records, and rotate keys.",
@@ -127,7 +127,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "guard_ops",
-        href: "/guard",
+        href: "/console/guard",
         labelEn: "Quarantine & Guard Ops",
         labelId: "Karantina & Guard",
         descEn: "Inspect quarantined messages, manage suppression lists, and tune workspace Guard thresholds.",
@@ -135,7 +135,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "deliverability",
-        href: "/deliverability",
+        href: "/console/deliverability",
         labelEn: "Deliverability & IP Pools",
         labelId: "Deliverability & Pool IP",
         descEn: "Monitor inbox placement telemetry, KumoMTA 30-day IP warmup ramps, and bounce diagnostics.",
@@ -143,7 +143,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "coach_alerts",
-        href: "/coach",
+        href: "/console/coach",
         labelEn: "Health Coach & SDK",
         labelId: "Pelatih Kesehatan & SDK",
         descEn: "Live 0–100 bilingual Deliverability Advisor, Slack/Webhook alerts, and multi-language SDK generator.",
@@ -158,7 +158,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
     items: [
       {
         id: "verifier_billing",
-        href: "/billing",
+        href: "/console/billing",
         labelEn: "Verifier & Billing Plans",
         labelId: "Verifier & Paket Tagihan",
         descEn: "Deep single & bulk email verification alongside IDR/USD plan subscriptions and usage quotas.",
@@ -166,7 +166,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "finops_siem_mcp",
-        href: "/finops",
+        href: "/console/finops",
         labelEn: "FinOps, e-Faktur & MCP",
         labelId: "FinOps, e-Faktur & MCP",
         descEn: "PMK 131/2024 Coretax e-Faktur invoices, usage budget guardrails, SIEM log export, and MCP.",
@@ -174,7 +174,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "agency_inbound",
-        href: "/agency",
+        href: "/console/agency",
         labelEn: "Agency & Inbound Parse",
         labelId: "Agensi & Inbound Parse",
         descEn: "Multi-tenant client sub-accounts, isolated quotas, and inbound email-to-webhook routing.",
@@ -182,7 +182,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "enterprise",
-        href: "/enterprise",
+        href: "/console/enterprise",
         labelEn: "Automations & Enterprise",
         labelId: "Otomasi & Enterprise",
         descEn: "Event-triggered workflows, SAML/OIDC SSO, data residency controls, and workspace audit trail.",
@@ -190,7 +190,7 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
       },
       {
         id: "team_onboarding",
-        href: "/team",
+        href: "/console/team",
         labelEn: "Team & Account Security",
         labelId: "Tim & Keamanan Akun",
         descEn: "Customer portal sign-in, RFC 6238 TOTP MFA enrollment, launch checklist, and team RBAC.",
@@ -201,38 +201,39 @@ export const CONSOLE_NAV_GROUPS: ConsoleNavGroup[] = [
 ];
 
 const MODULE_ROUTE_MAP: Record<ConsoleModuleKey, string> = {
-  sandbox: "/",
-  sandbox_inbox: "/sandbox-inbox",
-  streams_activity: "/streams",
-  webhooks_keys: "/webhooks",
-  templates: "/templates",
-  visual_builder_sto: "/visual-builder",
-  broadcasts: "/broadcasts",
-  engagement_prefs: "/contacts",
-  domains: "/domains",
-  guard_ops: "/guard",
-  deliverability: "/deliverability",
-  coach_alerts: "/coach",
-  verifier_billing: "/billing",
-  finops_siem_mcp: "/finops",
-  agency_inbound: "/agency",
-  enterprise: "/enterprise",
-  team_onboarding: "/team",
+  sandbox: "/console",
+  sandbox_inbox: "/console/sandbox-inbox",
+  streams_activity: "/console/streams",
+  webhooks_keys: "/console/webhooks",
+  templates: "/console/templates",
+  visual_builder_sto: "/console/visual-builder",
+  broadcasts: "/console/broadcasts",
+  engagement_prefs: "/console/contacts",
+  domains: "/console/domains",
+  guard_ops: "/console/guard",
+  deliverability: "/console/deliverability",
+  coach_alerts: "/console/coach",
+  verifier_billing: "/console/billing",
+  finops_siem_mcp: "/console/finops",
+  agency_inbound: "/console/agency",
+  enterprise: "/console/enterprise",
+  team_onboarding: "/console/team",
 };
 
 /**
- * Resolves either a canonical Next.js path (e.g. "/domains") or a legacy tab key
+ * Resolves either a canonical Next.js path (e.g. "/console/domains") or a legacy tab key
  * (e.g. "engagement_prefs", "verifier_billing") into its proper multi-page route.
  */
 export function resolveConsoleRoute(target?: string): string {
   const raw = (target ?? "").trim();
-  if (!raw) return "/";
-  if (raw.startsWith("/")) return raw;
+  if (!raw) return "/console";
+  if (raw.startsWith("/console")) return raw;
+  if (raw.startsWith("/")) return `/console${raw}`;
   const key = raw as ConsoleModuleKey;
   if (key in MODULE_ROUTE_MAP) {
     return MODULE_ROUTE_MAP[key];
   }
-  return "/";
+  return "/console";
 }
 
 export function findConsoleNavByPath(

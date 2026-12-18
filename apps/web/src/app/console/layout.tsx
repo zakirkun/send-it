@@ -32,7 +32,7 @@ function ConsoleShell({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-screen flex-col bg-zinc-950 text-zinc-100 lg:flex-row">
       {/* Mobile Header Toggle */}
       <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-950 px-4 py-3 lg:hidden">
-        <Link href="/" className="flex min-w-0 items-center gap-2.5">
+        <Link href="/console" className="flex min-w-0 items-center gap-2.5">
           <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 font-mono text-xs font-bold text-emerald-400 ring-1 ring-emerald-500/30">
             SI
           </span>
@@ -64,7 +64,7 @@ function ConsoleShell({ children }: { children: React.ReactNode }) {
         } w-full shrink-0 border-b border-zinc-800 bg-zinc-950 p-4 lg:sticky lg:top-0 lg:block lg:h-screen lg:w-64 lg:overflow-y-auto lg:border-b-0 lg:border-r`}
       >
         <div className="mb-5 hidden items-center justify-between border-b border-zinc-800 pb-4 lg:flex">
-          <Link href="/" className="flex items-center gap-2.5 hover:opacity-90">
+          <Link href="/console" className="flex items-center gap-2.5 hover:opacity-90">
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 font-mono text-sm font-bold text-emerald-400 ring-1 ring-emerald-500/30">
               SI
             </span>
@@ -95,7 +95,9 @@ function ConsoleShell({ children }: { children: React.ReactNode }) {
                   <div className="space-y-0.5">
                     {grp.items.map((item) => {
                       const isActive =
-                        item.href === "/" ? pathname === "/" : pathname === item.href;
+                        item.href === "/console"
+                          ? pathname === "/console"
+                          : pathname === item.href;
                       return (
                         <Link
                           key={item.id}
@@ -122,6 +124,13 @@ function ConsoleShell({ children }: { children: React.ReactNode }) {
 
         <div className="mt-6 space-y-2 border-t border-zinc-800 pt-4 text-xs">
           <Link
+            href="/"
+            onClick={() => setMobileNavOpen(false)}
+            className="block rounded-lg border border-zinc-800 px-3 py-2 text-center text-zinc-300 transition hover:border-emerald-500/40 hover:text-emerald-300"
+          >
+            {t("← Back to Landing Home", "← Kembali ke Beranda")}
+          </Link>
+          <Link
             href="/pricing"
             onClick={() => setMobileNavOpen(false)}
             className="block rounded-lg border border-zinc-800 px-3 py-2 text-center text-zinc-300 transition hover:border-emerald-500/40 hover:text-emerald-300"
@@ -143,13 +152,13 @@ function ConsoleShell({ children }: { children: React.ReactNode }) {
         {/* Route Breadcrumb Strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950/70 px-4 py-2.5 font-mono text-xs sm:px-6 lg:px-8">
           <div className="flex items-center gap-2 text-zinc-400">
-            <Link href="/" className="hover:text-zinc-100">
-              {t("console", "konsol")}
+            <Link href="/console" className="hover:text-zinc-100">
+              /console
             </Link>
-            {pathname !== "/" && (
+            {pathname !== "/console" && (
               <>
                 <span className="text-zinc-600">/</span>
-                <span className="text-emerald-300">{pathname.replace(/^\//, "")}</span>
+                <span className="text-emerald-300">{pathname.replace(/^\/console\//, "")}</span>
               </>
             )}
           </div>
@@ -226,7 +235,7 @@ function ConsoleShell({ children }: { children: React.ReactNode }) {
                 {currentUser ? (
                   <div className="flex items-center gap-2">
                     <Link
-                      href="/team"
+                      href="/console/team"
                       className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-emerald-300 hover:bg-emerald-500/20"
                     >
                       {currentUser.email} ({currentUser.role})
@@ -261,7 +270,7 @@ function ConsoleShell({ children }: { children: React.ReactNode }) {
                       className="w-44 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-zinc-200 focus:border-emerald-500 focus:outline-none"
                     />
                     <Link
-                      href="/team"
+                      href="/console/team"
                       className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-emerald-300 hover:bg-emerald-500/25"
                     >
                       {t("Sign In", "Masuk")}

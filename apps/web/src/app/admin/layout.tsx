@@ -142,7 +142,7 @@ function AdminShell({ children }: { children: React.ReactNode }) {
             </div>
             <div className="flex items-center gap-2">
               <LanguageSwitcher compact />
-              <Link href="/" className="text-xs text-emerald-400 hover:underline">
+              <Link href="/console" className="text-xs text-emerald-400 hover:underline">
                 ← {t("Console", "Konsol")}
               </Link>
             </div>
@@ -275,7 +275,7 @@ function AdminShell({ children }: { children: React.ReactNode }) {
           </div>
           <div className="flex items-center gap-2">
             <LanguageSwitcher compact />
-            <Link href="/" className="text-xs text-zinc-400 hover:text-zinc-200">
+            <Link href="/console" className="text-xs text-zinc-400 hover:text-zinc-200">
               {t("Console", "Konsol")}
             </Link>
           </div>

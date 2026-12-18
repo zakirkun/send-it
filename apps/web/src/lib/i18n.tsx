@@ -54,21 +54,37 @@ export function useI18n(): I18nContextValue {
   return useContext(I18nContext);
 }
 
-export function LanguageSwitcher({ compact = false }: { compact?: boolean }) {
+export function LanguageSwitcher({
+  compact = false,
+  variant = "dark",
+}: {
+  compact?: boolean;
+  variant?: "dark" | "light";
+}) {
   const { lang, setLang } = useI18n();
+  const isLight = variant === "light";
   return (
     <div
       role="group"
       aria-label="Language selector"
-      className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 font-mono text-[11px]"
+      className={
+        isLight
+          ? "inline-flex items-center rounded-lg border border-[#DAD4C8] bg-[#EFECE4] p-0.5 font-mono text-[11px]"
+          : "inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 font-mono text-[11px]"
+      }
     >
       <button
         type="button"
         onClick={() => setLang("en")}
-        className={`rounded-md px-2 py-1 transition ${
+        aria-pressed={lang === "en"}
+        className={`rounded-md px-2 py-1 transition-colors duration-150 ${
           lang === "en"
-            ? "bg-emerald-500/20 font-semibold text-emerald-300"
-            : "text-zinc-400 hover:text-zinc-200"
+            ? isLight
+              ? "bg-white font-semibold text-[#141413] shadow-xs"
+              : "bg-emerald-500/20 font-semibold text-emerald-300"
+            : isLight
+              ? "text-[#524F48] hover:text-[#141413]"
+              : "text-zinc-400 hover:text-zinc-200"
         }`}
       >
         {compact ? "EN" : "EN"}
@@ -76,10 +92,15 @@ export function LanguageSwitcher({ compact = false }: { compact?: boolean }) {
       <button
         type="button"
         onClick={() => setLang("id")}
-        className={`rounded-md px-2 py-1 transition ${
+        aria-pressed={lang === "id"}
+        className={`rounded-md px-2 py-1 transition-colors duration-150 ${
           lang === "id"
-            ? "bg-emerald-500/20 font-semibold text-emerald-300"
-            : "text-zinc-400 hover:text-zinc-200"
+            ? isLight
+              ? "bg-white font-semibold text-[#141413] shadow-xs"
+              : "bg-emerald-500/20 font-semibold text-emerald-300"
+            : isLight
+              ? "text-[#524F48] hover:text-[#141413]"
+              : "text-zinc-400 hover:text-zinc-200"
         }`}
       >
         {compact ? "ID" : "ID"}

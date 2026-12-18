@@ -26,7 +26,7 @@ export default function ConsoleRouteError({
           {t("Retry Page", "Coba Lagi")}
         </button>
         <Link
-          href="/"
+          href="/console"
           className="rounded-lg border border-zinc-700 px-3.5 py-1.5 text-zinc-200 hover:bg-zinc-800"
         >
           {t("Back to Sandbox", "Kembali ke Sandbox")}

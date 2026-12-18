@@ -6,6 +6,83 @@
   --surface-panel: #111114;
   --surface-border: #27272a;
   --accent-emerald: #10b981;
+  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-quart: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+/* Marketing Surface: Daylight Architectural Paper + Dark Live Instruments */
+[data-surface="marketing"] {
+  color-scheme: light;
+  --mk-paper: #f7f5f0;
+  --mk-surface: #ffffff;
+  --mk-recessed: #efece4;
+  --mk-border: #dad4c8;
+  --mk-border-strong: #bdb6a7;
+  --mk-ink: #141413;
+  --mk-ink-muted: #524f48;
+  --mk-accent: #047857;
+  --mk-accent-hover: #065f46;
+  --mk-accent-soft: #e6f4ef;
+  --mk-instrument: #111315;
+  --mk-instrument-panel: #171a1e;
+  --mk-instrument-border: #282d35;
+  background-color: var(--mk-paper);
+  color: var(--mk-ink);
+  caret-color: var(--mk-accent);
+  scrollbar-color: #c7c1b4 #f7f5f0;
+}
+
+[data-surface="marketing"] ::selection {
+  background-color: rgba(4, 120, 87, 0.18);
+  color: #064e3b;
+}
+
+[data-surface="marketing"] :focus-visible {
+  outline: 2px solid #047857;
+  outline-offset: 2px;
+}
+
+[data-surface="marketing"] .mk-pressable {
+  transition:
+    transform 150ms var(--ease-out-quint),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+[data-surface="marketing"] .mk-pressable:active {
+  transform: scale(0.97);
+}
+
+.mk-instrument-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+@keyframes mkFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mk-reveal {
+  animation: mkFadeSlide 360ms var(--ease-out-quint) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mk-reveal {
+    animation: none;
+  }
+  [data-surface="marketing"] .mk-pressable:active {
+    transform: none;
+  }
 }
 
 body {

@@ -132,12 +132,12 @@ export function TeamOnboardingTab({
             {onboarding.steps.map((st) => {
               const stepHref =
                 st.key === "sandbox_email_sent"
-                  ? "/sandbox-inbox"
+                  ? "/console/sandbox-inbox"
                   : st.key === "domain_onboarded"
-                    ? "/domains"
+                    ? "/console/domains"
                     : st.key === "live_email_sent"
-                      ? "/"
-                      : "/team";
+                      ? "/console"
+                      : "/console/team";
               return (
                 <Link
                   key={st.key}
